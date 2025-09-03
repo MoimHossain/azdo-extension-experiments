@@ -2,6 +2,11 @@
 <head>
     <title>Web Context</title>
     <script src="node_modules/vss-web-extension-sdk/lib/VSS.SDK.js"></script>
+    <!-- React CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Our bundled React app -->
+    <script src="dist/bundle.js"></script>
     <style>
         h2 {
             font-weight: 400;
@@ -17,20 +22,14 @@
 
 <body style="padding-left: 20px; padding-top: 20px; overflow-y: auto; background-color: #eee">
     
-    <h2>Web Context</h2>
-    <pre id="context-display"></pre>
+    <!-- React App Container -->
+    <div id="react-app-container"></div>
     
-    <div id="configuration" style="display:none">
-        <h2>Configuration</h2>
-        <pre id="configuration-display"></pre>
-    </div>
     <script type="text/javascript">
         VSS.init({explicitNotifyLoaded: true, usePlatformScripts: true, usePlatformStyles: true, extensionReusedCallback: registerContribution });
 
         // We need to register the new contribution if this extension host is reused
         function registerContribution(contribution) {
-            updateConfiguration(VSS.getConfiguration());
-            document.getElementById("configuration").style.display = "block";
             if (contribution.type === "ms.vss-web.tab") {
 
                 // Register the fully-qualified contribution id here.
@@ -41,19 +40,11 @@
                     // We set the "dynamic" contribution property to true in the manifest so that it will get the tab name from this function.
                     name: getTabTitle,
 
-                    updateContext: updateConfiguration,
-
                     isInvisible: function(state) {
                         // tab is always visible
                         return false;
                     }
                 });
-            }
-        }
-
-        function updateConfiguration(tabContext) {
-            if (typeof tabContext === "object") {
-                document.getElementById("configuration-display").textContent = JSON.stringify(tabContext, null, 4);
             }
         }
 
@@ -68,7 +59,12 @@
         // Show context info when ready
         VSS.ready(function () {
             var context = VSS.getWebContext();
-            document.getElementById("context-display").textContent = JSON.stringify(context, null, 4);
+            
+            // Render React app
+            if (typeof window.renderReactApp === 'function') {
+                window.renderReactApp('react-app-container', context);
+            }
+            
             registerContribution(VSS.getContribution());
             VSS.notifyLoadSucceeded();
         });
