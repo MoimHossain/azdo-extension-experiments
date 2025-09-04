@@ -1,13 +1,31 @@
 const path = require('path');
+const CopyWebpackPlugin = require('copy-webpack-plugin');
 
 module.exports = {
-    entry: './src/index.tsx',
+    entry: {
+        'branch-action/branch-action': './src/contributions/branch-action/index.tsx',
+        'compliant-branch/compliant-branch': './src/contributions/compliant-branch/index.tsx'
+    },
     output: {
         path: path.resolve(__dirname, 'dist'),
-        filename: 'bundle.js',
+        filename: '[name].js',
         library: 'ReactApp',
         libraryTarget: 'var'
     },
+    plugins: [
+        new CopyWebpackPlugin({
+            patterns: [
+                {
+                    from: 'src/contributions/branch-action/index.html',
+                    to: 'branch-action/index.html'
+                },
+                {
+                    from: 'src/contributions/compliant-branch/index.html',
+                    to: 'compliant-branch/index.html'
+                }
+            ]
+        })
+    ],
     module: {
         rules: [
             {

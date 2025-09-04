@@ -1,7 +1,7 @@
 {
     "manifestVersion": 1,
     "id": "mh-contribution-samples",
-    "version": "0.1.11",
+    "version": "0.1.26",
     "name": "MoimHA-Contributions-Guide",
     "description": "Building an extension for Visual Studio Team Services? See the places where you can extend and enhance the user's web experience with an extension ---- right from within the web experience.",
     "publisher": "MoimHossain",
@@ -39,10 +39,6 @@
             "addressable": true
         },
         {
-            "path": "context.html",
-            "addressable": true
-        },
-        {
             "path": "dist",
             "addressable": true
         },
@@ -53,19 +49,26 @@
     ],
     "contributions": [
         {
-            "id": "backlogRightPanelExtensions",
-            "type": "ms.vss-work-web.backlog-panel",
-            "description": "Shows the target properties for backlog toolpane",
+            "id": "mh-repo-compliant-branch-action",
+            "type": "ms.vss-web.external-content",
+            "properties": {
+                "uri": "dist/branch-action/index.html"
+            }
+        },
+        {
+            "id": "mh.repository.branch.action",
+            "type": "ms.vss-web.action",
+            "description": "Custom action in repository to create Branch.",
             "targets": [
-                "ms.vss-work-web.portfolio-backlog-toolpane",
-                "ms.vss-work-web.requirement-backlog-toolpane",
-                "ms.vss-work-web.iteration-backlog-toolpane"
+                "ms.vss-code-web.source-item-menu"
             ],
             "properties": {
-                "title": "MH-Toolpane extension",
-                "name": "MH-Toolpane extension",
-                "icon": "images/show-properties.png",
-                "uri": "context.html"
+                "text": "New Compliant Branch",
+                "registeredObjectId": "mh-repo-compliant-branch",
+                "title": "Click to perform action on files/folders",
+                "icon": "images/branch.png",
+                "group": "actions",
+                "uri": "dist/compliant-branch/index.html"
             }
         }
     ]

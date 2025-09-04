@@ -2,6 +2,8 @@
 declare global {
   interface Window {
     renderReactApp?: (containerId: string, context: any) => void;
+    renderBacklogPanel?: (containerId: string, context: any) => void;
+    renderBranchAction?: (containerId: string, context: any) => void;
   }
 }
 
