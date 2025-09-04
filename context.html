@@ -61,8 +61,12 @@
             var context = VSS.getWebContext();
             
             // Render React app
-            if (typeof window.renderReactApp === 'function') {
                 window.renderReactApp('react-app-container', context);
+            } else {
+                var container = document.getElementById('react-app-container');
+                if (container) {
+                    container.innerHTML = '<div style="color: red; font-weight: bold;">Error: React app failed to load.</div>';
+                }
             }
             
             registerContribution(VSS.getContribution());
