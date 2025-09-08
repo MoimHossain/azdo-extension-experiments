@@ -59,8 +59,16 @@ npm run package  # Without version increment
 ## File Structure
 
 - `src/` - TypeScript React source files
-  - `index.tsx` - Entry point that exports the render function
-  - `HelloWorld.tsx` - Sample React component with TypeScript
+  - `contributions/branch-action/` - Branch creation action component
+    - `index.tsx` - Entry point for branch action dialog
+    - `branch-action.tsx` - React component for branch creation
+    - `index.html` - HTML page for branch action
+  - `contributions/compliant-branch/` - Compliant branch creation component
+    - `index.tsx` - Entry point for compliant branch creation
+    - `index.html` - HTML page for compliant branch creation
+  - `contributions/branch-compliancy-settings/` - **NEW** Project settings page
+    - `index.tsx` - Entry point for branch compliancy settings
+    - `index.html` - HTML page for project settings integration
   - `types.ts` - TypeScript type definitions for Azure DevOps context
 - `scripts/` - Build automation scripts
   - `increment-version.js` - Automatic version management
@@ -69,6 +77,23 @@ npm run package  # Without version increment
 - `context.html` - Modified to include React and render the component
 - `tsconfig.json` - TypeScript configuration
 - `webpack.config.js` - Updated to handle TypeScript files
+
+## Extension Contributions
+
+This extension provides the following contributions to Azure DevOps:
+
+1. **Branch Action Menu** (`mh.repository.branch.action`)
+   - Adds "New Compliant Branch" action to repository source item menu
+   - Provides guided branch creation with naming conventions
+
+2. **Branch Compliancy Settings Page** (`mh-branch-compliancy-settings-hub`) - **NEW**
+   - Accessible from Project Settings → Branch Compliancy Settings
+   - Currently displays a "Hello World" placeholder
+   - Future functionality will include:
+     - Configure folder-based branch creation policies
+     - Set permissions for different user groups
+     - Manage branch naming conventions
+     - Define release branch restrictions
 
 ## TypeScript Features
 

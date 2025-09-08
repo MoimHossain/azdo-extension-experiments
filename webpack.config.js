@@ -4,7 +4,8 @@ const CopyWebpackPlugin = require('copy-webpack-plugin');
 module.exports = {
     entry: {
         'branch-action/branch-action': './src/contributions/branch-action/index.tsx',
-        'compliant-branch/compliant-branch': './src/contributions/compliant-branch/index.tsx'
+        'compliant-branch/compliant-branch': './src/contributions/compliant-branch/index.tsx',
+        'branch-compliancy-settings/index': './src/contributions/branch-compliancy-settings/index.tsx'
     },
     output: {
         path: path.resolve(__dirname, 'dist'),
@@ -22,6 +23,10 @@ module.exports = {
                 {
                     from: 'src/contributions/compliant-branch/index.html',
                     to: 'compliant-branch/index.html'
+                },
+                {
+                    from: 'src/contributions/branch-compliancy-settings/index.html',
+                    to: 'branch-compliancy-settings/index.html'
                 }
             ]
         })
