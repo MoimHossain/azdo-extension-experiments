@@ -339,23 +339,6 @@ const Container = () => {
                 marginTop: 'auto'
             }}>
                 <button
-                    onClick={handleCancelClick}
-                    style={{
-                        padding: '6px 16px',
-                        border: '1px solid #D1D1D1',
-                        borderRadius: '2px',
-                        backgroundColor: '#FFFFFF',
-                        cursor: 'pointer',
-                        fontSize: '14px',
-                        fontFamily: 'inherit',
-                        color: '#323130',
-                        minWidth: '80px',
-                        height: '32px'
-                    }}
-                >
-                    Cancel
-                </button>
-                <button
                     onClick={handleOkClick}
                     disabled={!isOkEnabled}
                     style={{
@@ -372,6 +355,23 @@ const Container = () => {
                     }}
                 >
                     OK
+                </button>
+                <button
+                    onClick={handleCancelClick}
+                    style={{
+                        padding: '6px 16px',
+                        border: '1px solid #D1D1D1',
+                        borderRadius: '2px',
+                        backgroundColor: '#FFFFFF',
+                        cursor: 'pointer',
+                        fontSize: '14px',
+                        fontFamily: 'inherit',
+                        color: '#323130',
+                        minWidth: '80px',
+                        height: '32px'
+                    }}
+                >
+                    Cancel
                 </button>
             </div>
         </div>
