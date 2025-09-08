@@ -1,7 +1,7 @@
 {
     "manifestVersion": 1,
     "id": "mh-contribution-samples",
-    "version": "0.1.41",
+    "version": "0.1.46",
     "name": "MoimHA-Contributions-Guide",
     "description": "Building an extension for Visual Studio Team Services? See the places where you can extend and enhance the user's web experience with an extension ---- right from within the web experience.",
     "publisher": "MoimHossain",
@@ -24,11 +24,10 @@
             "id": "Microsoft.VisualStudio.Services"
         }
     ],
-    "content": {
-        "details": {
-            "path": "details.md"
-        }
-    },
+    "scopes": [
+        "vso.identity",
+        "vso.graph"
+    ],
     "branding": {
         "color": "rgb(190, 39, 3)",
         "theme": "dark"
