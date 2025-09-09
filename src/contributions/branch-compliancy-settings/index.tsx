@@ -74,10 +74,14 @@ const BranchCompliancySettings: React.FC = () => {
             // Load policy configs for each repository
             const configs: { [key: string]: BranchPolicyConfig } = {};
             for (const repo of repos) {
-                const config = await AzureDevOpsService.getBranchPolicyConfigAsync(repo.id);
-                if (config) {
-                    config.repositoryName = repo.name; // Update with current name
-                    configs[repo.id] = config;
+                try {
+                    const config = await AzureDevOpsService.getBranchPolicyConfigAsync(repo.id);
+                    if (config) {
+                        config.repositoryName = repo.name; // Update with current name
+                        configs[repo.id] = config;
+                    }
+                } catch (configError) {
+                    console.error(`Error loading policy config for repo ${repo.name}:`, configError);
                 }
             }
             setPolicyConfigs(configs);
@@ -85,6 +89,9 @@ const BranchCompliancySettings: React.FC = () => {
             console.log('loadRepositoriesAndConfigs: Policy configs:', configs);
         } catch (error) {
             console.error('Error loading repositories and configs:', error);
+            setError('Failed to load repositories. Please check your permissions and network connection.');
+        } finally {
+            setIsLoading(false);
         }
     };
 
@@ -166,7 +173,9 @@ const BranchCompliancySettings: React.FC = () => {
                 setSuccessMessage('Branch folder policy cleared successfully! All users now have default branch creation permissions.');
                 await loadRepositoriesAndConfigs(); // Refresh the configs
             } else {
+            setError('Failed to load repositories. Please check your permissions and network connection.');
                 setError('Failed to clear branch folder policy. Please check your permissions and try again.');
+            setIsLoading(false);
             }
         } catch (error) {
             console.error('Error clearing policy:', error);
