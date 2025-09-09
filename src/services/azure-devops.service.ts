@@ -1,7 +1,9 @@
 import * as SDK from 'azure-devops-extension-sdk';
 import { getClient } from 'azure-devops-extension-api';
+import { CommonServiceIds, IProjectPageService } from 'azure-devops-extension-api';
 import { GraphRestClient } from 'azure-devops-extension-api/Graph';
-import { UserInfo, ProjectInfo, AdminPrivileges, AzureDevOpsGroup, IOrganizationContext } from './types';
+import { GitRestClient } from 'azure-devops-extension-api/Git';
+import { UserInfo, ProjectInfo, AdminPrivileges, AzureDevOpsGroup, IOrganizationContext, RepositoryInfo, BranchPolicyConfig, SecurityACL, SecurityACE } from './types';
 
 /**
  * Azure DevOps service for handling organization, project, and user operations
@@ -110,17 +112,6 @@ export class AzureDevOpsService {
     /**
      * Get access token for API calls using the SDK
      */
-    public static async getAccessTokenAsync(): Promise<string | null> {
-        try {
-            const token = await SDK.getAccessToken();
-            console.log('getAccessTokenAsync: Token retrieved:', !!token);
-            return token;
-        } catch (error) {
-            console.error('Error getting access token:', error);
-            return null;
-        }
-    }
-
     /**
      * Get the current user's subject descriptor using SDK user info directly
      */
@@ -152,12 +143,14 @@ export class AzureDevOpsService {
             console.log('searchIdentities: Searching for:', filter);
             
             const orgName = await this.getOrgNameAsync();
-            const accessToken = await this.getAccessTokenAsync();
             
-            if (!orgName || !accessToken) {
-                console.error('searchIdentities: Missing org name or access token');
+            if (!orgName) {
+                console.error('searchIdentities: Missing org name');
                 return [];
             }
+
+            // Get the access token from the SDK
+            const accessToken = await SDK.getAccessToken();
 
             // Try using the Graph API groups endpoint
             const apiUrl = `https://vssps.dev.azure.com/${orgName}/_apis/graph/groups?api-version=7.1-preview.1`;
@@ -174,43 +167,32 @@ export class AzureDevOpsService {
 
             if (!response.ok) {
                 console.error('searchIdentities: Graph API response not ok:', response.status, response.statusText);
-                
-                // Let's also try the dev.azure.com endpoint instead of vssps
-                const altApiUrl = `https://dev.azure.com/${orgName}/_apis/graph/groups?api-version=7.1-preview.1`;
-                console.log('searchIdentities: Trying alternative URL:', altApiUrl);
-                
-                const altResponse = await fetch(altApiUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Accept': 'application/json',
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${accessToken}`
-                    }
-                });
-
-                if (!altResponse.ok) {
-                    console.error('searchIdentities: Alternative API also failed:', altResponse.status, altResponse.statusText);
-                    return [];
-                }
-
-                const altResult = await altResponse.json();
-                console.log('searchIdentities: Alternative API result:', altResult);
-                
-                const groups = altResult.value || [];
-                const filteredGroups = filter 
-                    ? groups.filter((group: any) => 
-                        group.displayName?.toLowerCase().includes(filter.toLowerCase()) ||
-                        group.principalName?.toLowerCase().includes(filter.toLowerCase())
-                      )
-                    : groups;
-
-                return filteredGroups;
+                return [];
             }
 
             const result = await response.json();
             console.log('searchIdentities: Graph API result:', result);
 
             // Filter groups by the search filter if provided
+            const groups = result.value || [];
+            const filteredGroups = filter 
+                ? groups.filter((group: any) => 
+                    group.displayName?.toLowerCase().includes(filter.toLowerCase()) ||
+                    group.principalName?.toLowerCase().includes(filter.toLowerCase())
+                  )
+                : groups;
+
+            console.log('searchIdentities: Filtered groups:', filteredGroups.length);
+            return filteredGroups || [];
+            
+        } catch (error) {
+            console.error('Error searching identities:', error);
+            return [];
+        }
+    }
+
+    /**
+     * Get group descriptor by display name
             const groups = result.value || [];
             const filteredGroups = filter 
                 ? groups.filter((group: any) => 
@@ -328,19 +310,21 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Check membership using direct REST API instead of Graph client
+     * Check membership using Azure DevOps Graph API without credentials
      */
     public static async checkUserMembershipAsync(userDescriptor: string, groupDescriptor: string): Promise<boolean> {
         try {
             console.log('checkUserMembershipAsync: Checking membership for user:', userDescriptor, 'in group:', groupDescriptor);
             
             const orgName = await this.getOrgNameAsync();
-            const accessToken = await this.getAccessTokenAsync();
             
-            if (!orgName || !accessToken) {
-                console.error('checkUserMembershipAsync: Missing org name or access token');
+            if (!orgName) {
+                console.error('checkUserMembershipAsync: Missing org name');
                 return false;
             }
+
+            // Get the access token from the SDK
+            const accessToken = await SDK.getAccessToken();
 
             // Use the Graph API membership check endpoint directly
             const apiUrl = `https://vssps.dev.azure.com/${orgName}/_apis/graph/memberships/${userDescriptor}/${groupDescriptor}?api-version=7.1-preview.1`;
@@ -532,6 +516,358 @@ export class AzureDevOpsService {
                 isProjectAdmin: false,
                 hasAnyAdminRights: false
             };
+        }
+    }
+
+    // ============ REPOSITORY & BRANCH POLICY MANAGEMENT ============
+
+    /**
+     * Git Repositories security namespace ID
+     */
+    private static readonly GIT_REPOSITORIES_NAMESPACE_ID = '2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87';
+
+    /**
+     * CreateBranch permission bit value
+     */
+    private static readonly CREATE_BRANCH_PERMISSION_BIT = 16; // 2^4
+
+    /**
+     * Get all repositories in the current project
+     */
+    public static async getRepositoriesAsync(): Promise<RepositoryInfo[]> {
+        try {
+            console.log('getRepositoriesAsync: Starting');
+            
+            const project = await this.getProjectAsync();
+            if (!project) {
+                console.error('getRepositoriesAsync: No project found');
+                return [];
+            }
+
+            // Use the Git REST client from Azure DevOps Extension API
+            const gitClient = getClient(GitRestClient);
+            console.log('getRepositoriesAsync: Got Git client');
+
+            const repositories = await gitClient.getRepositories(project.id);
+            console.log('getRepositoriesAsync: Raw repositories:', repositories);
+
+            const repoInfos: RepositoryInfo[] = repositories.map(repo => ({
+                id: repo.id || '',
+                name: repo.name || '',
+                project: {
+                    id: repo.project?.id || project.id,
+                    name: repo.project?.name || project.name
+                }
+            }));
+
+            console.log('getRepositoriesAsync: Found repositories:', repoInfos.length);
+            return repoInfos;
+        } catch (error) {
+            console.error('Error getting repositories:', error);
+            return [];
+        }
+    }
+
+    /**
+     * Apply branch folder policies to a repository
+     */
+    public static async applyBranchFolderPoliciesAsync(repositoryId: string): Promise<boolean> {
+        try {
+            console.log('applyBranchFolderPoliciesAsync: Starting for repository:', repositoryId);
+            
+            const project = await this.getProjectAsync();
+            if (!project) {
+                console.error('applyBranchFolderPoliciesAsync: No project found');
+                return false;
+            }
+
+            // Get group descriptors
+            const contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
+            const projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            
+            if (!contributorsGroupDescriptor || !projectAdminsGroupDescriptor) {
+                console.error('applyBranchFolderPoliciesAsync: Could not find required groups');
+                return false;
+            }
+
+            // Step 1: Deny CreateBranch at repository root for Contributors
+            const rootToken = `repoV2/${project.id}/${repositoryId}`;
+            const rootDenyResult = await this.setPermissionAsync(
+                rootToken,
+                contributorsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                false // deny
+            );
+
+            if (!rootDenyResult) {
+                console.error('applyBranchFolderPoliciesAsync: Failed to deny root branch creation');
+                return false;
+            }
+
+            // Step 2: Allow Contributors to create branches under features/, users/
+            const featureAllowResult = await this.setPermissionAsync(
+                `${rootToken}/refs/heads/features`,
+                contributorsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            const userAllowResult = await this.setPermissionAsync(
+                `${rootToken}/refs/heads/users`,
+                contributorsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            // Step 3: Allow Project Administrators to create branches under releases/
+            const releaseAllowResult = await this.setPermissionAsync(
+                `${rootToken}/refs/heads/releases`,
+                projectAdminsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            // Step 4: Allow Project Administrators to create main branch
+            const mainAllowResult = await this.setPermissionAsync(
+                `${rootToken}/refs/heads/main`,
+                projectAdminsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            const success = rootDenyResult && featureAllowResult && userAllowResult && releaseAllowResult && mainAllowResult;
+            
+            if (success) {
+                console.log('applyBranchFolderPoliciesAsync: Successfully applied all policies');
+                await this.saveBranchPolicyConfigAsync(repositoryId, true);
+            }
+            
+            return success;
+        } catch (error) {
+            console.error('Error applying branch folder policies:', error);
+            return false;
+        }
+    }
+
+    /**
+     * Clear branch folder policies from a repository
+     */
+    public static async clearBranchFolderPoliciesAsync(repositoryId: string): Promise<boolean> {
+        try {
+            console.log('clearBranchFolderPoliciesAsync: Starting for repository:', repositoryId);
+            
+            const project = await this.getProjectAsync();
+            if (!project) {
+                console.error('clearBranchFolderPoliciesAsync: No project found');
+                return false;
+            }
+
+            // Get group descriptors
+            const contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
+            const projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            
+            if (!contributorsGroupDescriptor || !projectAdminsGroupDescriptor) {
+                console.error('clearBranchFolderPoliciesAsync: Could not find required groups');
+                return false;
+            }
+
+            const rootToken = `repoV2/${project.id}/${repositoryId}`;
+
+            // Clear all permissions by removing ACEs
+            const clearResults = await Promise.all([
+                this.removePermissionAsync(rootToken, contributorsGroupDescriptor),
+                this.removePermissionAsync(`${rootToken}/refs/heads/features`, contributorsGroupDescriptor),
+                this.removePermissionAsync(`${rootToken}/refs/heads/users`, contributorsGroupDescriptor),
+                this.removePermissionAsync(`${rootToken}/refs/heads/releases`, projectAdminsGroupDescriptor),
+                this.removePermissionAsync(`${rootToken}/refs/heads/main`, projectAdminsGroupDescriptor)
+            ]);
+
+            const success = clearResults.every(result => result);
+            
+            if (success) {
+                console.log('clearBranchFolderPoliciesAsync: Successfully cleared all policies');
+                await this.saveBranchPolicyConfigAsync(repositoryId, false);
+            }
+            
+            return success;
+        } catch (error) {
+            console.error('Error clearing branch folder policies:', error);
+            return false;
+        }
+    }
+
+    /**
+     * Set permission for a specific token and group
+     */
+    private static async setPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
+        try {
+            console.log('setPermissionAsync: Setting permission', { token, groupDescriptor, permissionBit, allow });
+            
+            const orgName = await this.getOrgNameAsync();
+            
+            if (!orgName) {
+                console.error('setPermissionAsync: Missing org name');
+                return false;
+            }
+
+            const acl: SecurityACL = {
+                inheritPermissions: false,
+                token: token,
+                acesDictionary: {
+                    [groupDescriptor]: {
+                        descriptor: groupDescriptor,
+                        allow: allow ? permissionBit : 0,
+                        deny: allow ? 0 : permissionBit
+                    }
+                }
+            };
+
+            const requestBody = {
+                value: [acl]
+            };
+
+            // Use the SDK context to make authenticated requests
+            const hostContext = SDK.getHost();
+            const baseUrl = `https://dev.azure.com/${orgName}`;
+            const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
+            console.log('setPermissionAsync: API URL:', apiUrl);
+
+            // Get the access token from the SDK
+            const accessToken = await SDK.getAccessToken();
+            
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${accessToken}`
+                },
+                body: JSON.stringify(requestBody)
+            });
+
+            const success = response.ok;
+            console.log('setPermissionAsync: Result:', success, response.status);
+            
+            if (!success) {
+                const errorText = await response.text();
+                console.error('setPermissionAsync: Error response:', errorText);
+            }
+            
+            return success;
+        } catch (error) {
+            console.error('Error setting permission:', error);
+            return false;
+        }
+    }
+
+    /**
+     * Remove permission for a specific token and group
+     */
+    private static async removePermissionAsync(token: string, groupDescriptor: string): Promise<boolean> {
+        try {
+            console.log('removePermissionAsync: Removing permission', { token, groupDescriptor });
+            
+            const orgName = await this.getOrgNameAsync();
+            
+            if (!orgName) {
+                console.error('removePermissionAsync: Missing org name');
+                return false;
+            }
+
+            // Remove by setting both allow and deny to 0
+            const acl: SecurityACL = {
+                inheritPermissions: true, // Restore inheritance
+                token: token,
+                acesDictionary: {
+                    [groupDescriptor]: {
+                        descriptor: groupDescriptor,
+                        allow: 0,
+                        deny: 0
+                    }
+                }
+            };
+
+            const requestBody = {
+                value: [acl]
+            };
+
+            const baseUrl = `https://dev.azure.com/${orgName}`;
+            const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
+            console.log('removePermissionAsync: API URL:', apiUrl);
+
+            // Get the access token from the SDK
+            const accessToken = await SDK.getAccessToken();
+
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${accessToken}`
+                },
+                body: JSON.stringify(requestBody)
+            });
+
+            const success = response.ok;
+            console.log('removePermissionAsync: Result:', success, response.status);
+            
+            if (!success) {
+                const errorText = await response.text();
+                console.error('removePermissionAsync: Error response:', errorText);
+            }
+            
+            return success;
+        } catch (error) {
+            console.error('Error removing permission:', error);
+            return false;
+        }
+    }
+
+    /**
+     * Save branch policy configuration to local storage
+     */
+    private static async saveBranchPolicyConfigAsync(repositoryId: string, applied: boolean): Promise<void> {
+        try {
+            const user = await this.getCurrentUserAsync();
+            const config: BranchPolicyConfig = {
+                repositoryId: repositoryId,
+                repositoryName: '', // Will be filled by the UI
+                applied: applied,
+                appliedDate: applied ? new Date() : undefined,
+                appliedByUser: applied ? user?.displayName : undefined
+            };
+
+            const key = `branch-policy-${repositoryId}`;
+            localStorage.setItem(key, JSON.stringify(config));
+            console.log('saveBranchPolicyConfigAsync: Saved config for repository:', repositoryId);
+        } catch (error) {
+            console.error('Error saving branch policy config:', error);
+        }
+    }
+
+    /**
+     * Get branch policy configuration from local storage
+     */
+    public static async getBranchPolicyConfigAsync(repositoryId: string): Promise<BranchPolicyConfig | null> {
+        try {
+            const key = `branch-policy-${repositoryId}`;
+            const configJson = localStorage.getItem(key);
+            
+            if (!configJson) {
+                return null;
+            }
+
+            const config: BranchPolicyConfig = JSON.parse(configJson);
+            
+            // Parse date if it exists
+            if (config.appliedDate) {
+                config.appliedDate = new Date(config.appliedDate);
+            }
+            
+            return config;
+        } catch (error) {
+            console.error('Error getting branch policy config:', error);
+            return null;
         }
     }
 }

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import * as SDK from 'azure-devops-extension-sdk';
-import { AzureDevOpsService, UserPermissions } from '../../services';
+import { AzureDevOpsService, UserPermissions, RepositoryInfo, BranchPolicyConfig } from '../../services';
 
 const BranchCompliancySettings: React.FC = () => {
     const [isLoading, setIsLoading] = React.useState(true);
@@ -13,6 +13,12 @@ const BranchCompliancySettings: React.FC = () => {
         userDisplayName: ''
     });
     const [error, setError] = React.useState<string>('');
+    const [repositories, setRepositories] = React.useState<RepositoryInfo[]>([]);
+    const [selectedRepository, setSelectedRepository] = React.useState<string>('');
+    const [isApplying, setIsApplying] = React.useState(false);
+    const [isClearing, setIsClearing] = React.useState(false);
+    const [successMessage, setSuccessMessage] = React.useState<string>('');
+    const [policyConfigs, setPolicyConfigs] = React.useState<{ [key: string]: BranchPolicyConfig }>({});
 
     React.useEffect(() => {
         initializeComponent();
@@ -43,11 +49,42 @@ const BranchCompliancySettings: React.FC = () => {
             console.log('initializeComponent: Permissions:', permissions);
             setUserPermissions(permissions);
             
+            // If user has permissions, load repositories and policy configs
+            if (permissions.canManageSettings) {
+                await loadRepositoriesAndConfigs();
+            }
+            
             setIsLoading(false);
         } catch (error) {
             console.error('Error initializing component:', error);
             setError('Failed to initialize. Please refresh the page and try again.');
             setIsLoading(false);
+        }
+    };
+
+    const loadRepositoriesAndConfigs = async () => {
+        try {
+            console.log('loadRepositoriesAndConfigs: Starting');
+            
+            // Get repositories
+            const repos = await AzureDevOpsService.getRepositoriesAsync();
+            console.log('loadRepositoriesAndConfigs: Repositories:', repos);
+            setRepositories(repos);
+
+            // Load policy configs for each repository
+            const configs: { [key: string]: BranchPolicyConfig } = {};
+            for (const repo of repos) {
+                const config = await AzureDevOpsService.getBranchPolicyConfigAsync(repo.id);
+                if (config) {
+                    config.repositoryName = repo.name; // Update with current name
+                    configs[repo.id] = config;
+                }
+            }
+            setPolicyConfigs(configs);
+            
+            console.log('loadRepositoriesAndConfigs: Policy configs:', configs);
+        } catch (error) {
+            console.error('Error loading repositories and configs:', error);
         }
     };
 
@@ -78,6 +115,74 @@ const BranchCompliancySettings: React.FC = () => {
                 userDisplayName: userDisplayName
             };
         }
+    };
+
+    const clearMessages = () => {
+        setError('');
+        setSuccessMessage('');
+    };
+
+    const handleApplyPolicy = async () => {
+        if (!selectedRepository) {
+            setError('Please select a repository first.');
+            return;
+        }
+
+        clearMessages();
+        setIsApplying(true);
+
+        try {
+            console.log('handleApplyPolicy: Applying policy to repository:', selectedRepository);
+            const success = await AzureDevOpsService.applyBranchFolderPoliciesAsync(selectedRepository);
+            
+            if (success) {
+                setSuccessMessage('Branch folder policy applied successfully! Contributors can now only create branches under features/ and users/ folders. Administrators can create branches under releases/ folder and the main branch.');
+                await loadRepositoriesAndConfigs(); // Refresh the configs
+            } else {
+                setError('Failed to apply branch folder policy. Please check your permissions and try again.');
+            }
+        } catch (error) {
+            console.error('Error applying policy:', error);
+            setError('An error occurred while applying the policy. Please try again.');
+        } finally {
+            setIsApplying(false);
+        }
+    };
+
+    const handleClearPolicy = async () => {
+        if (!selectedRepository) {
+            setError('Please select a repository first.');
+            return;
+        }
+
+        clearMessages();
+        setIsClearing(true);
+
+        try {
+            console.log('handleClearPolicy: Clearing policy from repository:', selectedRepository);
+            const success = await AzureDevOpsService.clearBranchFolderPoliciesAsync(selectedRepository);
+            
+            if (success) {
+                setSuccessMessage('Branch folder policy cleared successfully! All users now have default branch creation permissions.');
+                await loadRepositoriesAndConfigs(); // Refresh the configs
+            } else {
+                setError('Failed to clear branch folder policy. Please check your permissions and try again.');
+            }
+        } catch (error) {
+            console.error('Error clearing policy:', error);
+            setError('An error occurred while clearing the policy. Please try again.');
+        } finally {
+            setIsClearing(false);
+        }
+    };
+
+    const getSelectedRepositoryName = (): string => {
+        const repo = repositories.find(r => r.id === selectedRepository);
+        return repo ? repo.name : '';
+    };
+
+    const getSelectedRepositoryConfig = (): BranchPolicyConfig | null => {
+        return selectedRepository ? policyConfigs[selectedRepository] || null : null;
     };
 
     if (isLoading) {
@@ -234,34 +339,238 @@ const BranchCompliancySettings: React.FC = () => {
                 </p>
             </div>
 
+            {/* Repository Selection */}
             <div style={{
                 backgroundColor: '#F8F8F8',
                 border: '1px solid #EDEBE9',
                 borderRadius: '4px',
-                padding: '16px',
-                textAlign: 'center'
+                padding: '20px',
+                marginBottom: '20px'
             }}>
                 <h2 style={{
                     fontSize: '18px',
                     fontWeight: '600',
+                    margin: '0 0 16px 0',
+                    color: '#323130'
+                }}>
+                    Branch Folder Policy Management
+                </h2>
+                
+                <p style={{
+                    margin: '0 0 16px 0',
+                    color: '#605E5C',
+                    fontSize: '14px'
+                }}>
+                    Apply branch folder policies to enforce organized branch creation. This will:
+                </p>
+                
+                <ul style={{
+                    margin: '0 0 16px 0',
+                    paddingLeft: '20px',
+                    color: '#605E5C',
+                    fontSize: '14px'
+                }}>
+                    <li>Prevent creating branches at the repository root</li>
+                    <li>Allow all users to create branches under <code>features/</code> and <code>users/</code> folders</li>
+                    <li>Allow only administrators to create branches under <code>releases/</code> folder</li>
+                    <li>Allow only administrators to create the <code>main</code> branch</li>
+                </ul>
+
+                <div style={{ marginBottom: '16px' }}>
+                    <label style={{
+                        display: 'block',
+                        marginBottom: '8px',
+                        fontWeight: '600',
+                        color: '#323130'
+                    }}>
+                        Select Repository:
+                    </label>
+                    <select
+                        value={selectedRepository}
+                        onChange={(e) => setSelectedRepository(e.target.value)}
+                        style={{
+                            width: '100%',
+                            maxWidth: '400px',
+                            padding: '8px 12px',
+                            border: '1px solid #C8C6C4',
+                            borderRadius: '4px',
+                            fontSize: '14px',
+                            backgroundColor: '#FFFFFF'
+                        }}
+                        disabled={isApplying || isClearing}
+                    >
+                        <option value="">-- Select a repository --</option>
+                        {repositories.map(repo => (
+                            <option key={repo.id} value={repo.id}>
+                                {repo.name}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+
+                {/* Current Policy Status */}
+                {selectedRepository && (
+                    <div style={{
+                        backgroundColor: getSelectedRepositoryConfig()?.applied ? '#E8F5E8' : '#FFF4CE',
+                        border: `1px solid ${getSelectedRepositoryConfig()?.applied ? '#4CAF50' : '#F7DF1E'}`,
+                        borderRadius: '4px',
+                        padding: '12px',
+                        marginBottom: '16px'
+                    }}>
+                        <p style={{
+                            margin: '0',
+                            fontWeight: '600',
+                            color: '#323130',
+                            fontSize: '14px'
+                        }}>
+                            Current Status: {getSelectedRepositoryConfig()?.applied ? '✅ Policy Applied' : '⚠️ No Policy Applied'}
+                        </p>
+                        {getSelectedRepositoryConfig()?.applied && (
+                            <p style={{
+                                margin: '4px 0 0 0',
+                                color: '#605E5C',
+                                fontSize: '12px'
+                            }}>
+                                Applied on {getSelectedRepositoryConfig()?.appliedDate?.toLocaleDateString()} 
+                                {getSelectedRepositoryConfig()?.appliedByUser && ` by ${getSelectedRepositoryConfig()?.appliedByUser}`}
+                            </p>
+                        )}
+                    </div>
+                )}
+
+                {/* Action Buttons */}
+                <div style={{ 
+                    display: 'flex', 
+                    gap: '12px',
+                    alignItems: 'center'
+                }}>
+                    <button
+                        onClick={handleApplyPolicy}
+                        disabled={!selectedRepository || isApplying || isClearing}
+                        style={{
+                            padding: '8px 16px',
+                            backgroundColor: (!selectedRepository || isApplying || isClearing) ? '#C8C6C4' : '#0078D4',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '4px',
+                            fontSize: '14px',
+                            fontWeight: '600',
+                            cursor: (!selectedRepository || isApplying || isClearing) ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px'
+                        }}
+                    >
+                        {isApplying ? '⏳ Applying...' : '🔒 Apply Policy'}
+                    </button>
+
+                    <button
+                        onClick={handleClearPolicy}
+                        disabled={!selectedRepository || isApplying || isClearing}
+                        style={{
+                            padding: '8px 16px',
+                            backgroundColor: (!selectedRepository || isApplying || isClearing) ? '#C8C6C4' : '#D13438',
+                            color: '#FFFFFF',
+                            border: 'none',
+                            borderRadius: '4px',
+                            fontSize: '14px',
+                            fontWeight: '600',
+                            cursor: (!selectedRepository || isApplying || isClearing) ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px'
+                        }}
+                    >
+                        {isClearing ? '⏳ Clearing...' : '🔓 Clear Policy'}
+                    </button>
+                </div>
+
+                {/* Loading indicator */}
+                {(isApplying || isClearing) && (
+                    <div style={{
+                        marginTop: '16px',
+                        padding: '12px',
+                        backgroundColor: '#F3F2F1',
+                        border: '1px solid #EDEBE9',
+                        borderRadius: '4px',
+                        color: '#605E5C',
+                        fontSize: '14px'
+                    }}>
+                        ⏳ {isApplying ? 'Applying branch folder policy...' : 'Clearing branch folder policy...'} This may take a few moments.
+                    </div>
+                )}
+            </div>
+
+            {/* Success Message */}
+            {successMessage && (
+                <div style={{
+                    backgroundColor: '#E8F5E8',
+                    border: '1px solid #4CAF50',
+                    borderRadius: '4px',
+                    padding: '16px',
+                    marginBottom: '20px'
+                }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#323130', fontSize: '16px' }}>
+                        ✅ Success
+                    </h3>
+                    <p style={{ margin: '0', color: '#605E5C' }}>
+                        {successMessage}
+                    </p>
+                </div>
+            )}
+
+            {/* Error Message */}
+            {error && (
+                <div style={{
+                    backgroundColor: '#FDEBEE',
+                    border: '1px solid #D13438',
+                    borderRadius: '4px',
+                    padding: '16px',
+                    marginBottom: '20px'
+                }}>
+                    <h3 style={{ margin: '0 0 8px 0', color: '#D13438', fontSize: '16px' }}>
+                        ⚠️ Error
+                    </h3>
+                    <p style={{ margin: '0', color: '#D13438' }}>
+                        {error}
+                    </p>
+                </div>
+            )}
+
+            {/* Information Section */}
+            <div style={{
+                backgroundColor: '#F3F2F1',
+                border: '1px solid #EDEBE9',
+                borderRadius: '4px',
+                padding: '16px'
+            }}>
+                <h3 style={{
+                    fontSize: '16px',
+                    fontWeight: '600',
                     margin: '0 0 8px 0',
                     color: '#323130'
                 }}>
-                    Hello World! 🌍
-                </h2>
-                <p style={{
-                    margin: '0 0 16px 0',
-                    color: '#605E5C'
-                }}>
-                    This is the Branch Compliancy Settings page. You have the necessary permissions to manage these settings.
-                </p>
-                <p style={{
-                    margin: '0',
+                    ℹ️ About Branch Folder Policies
+                </h3>
+                <div style={{
                     color: '#605E5C',
-                    fontSize: '12px'
+                    fontSize: '14px',
+                    lineHeight: '20px'
                 }}>
-                    Future features will include group management, permission configuration, and branch policy settings.
-                </p>
+                    <p style={{ margin: '0 0 8px 0' }}>
+                        Branch folder policies help organize your repository by enforcing a structured approach to branch creation:
+                    </p>
+                    <ul style={{ margin: '0 0 8px 0', paddingLeft: '20px' }}>
+                        <li><strong>features/</strong> - For new feature development (all users)</li>
+                        <li><strong>users/</strong> - For personal/experimental branches (all users)</li>
+                        <li><strong>releases/</strong> - For release preparation (administrators only)</li>
+                        <li><strong>main</strong> - Primary branch (administrators only)</li>
+                    </ul>
+                    <p style={{ margin: '0' }}>
+                        <strong>Note:</strong> This configuration stores policy status locally. 
+                        The actual permissions are applied to Azure DevOps and will persist across sessions.
+                    </p>
+                </div>
             </div>
         </div>
     );

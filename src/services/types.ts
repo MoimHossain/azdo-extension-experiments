@@ -53,3 +53,44 @@ export interface IOrganizationContext {
     extensionContext: any;
     hostContext: any;
 }
+
+/**
+ * Interface for repository information
+ */
+export interface RepositoryInfo {
+    id: string;
+    name: string;
+    project: {
+        id: string;
+        name: string;
+    };
+}
+
+/**
+ * Interface for branch policy configuration
+ */
+export interface BranchPolicyConfig {
+    repositoryId: string;
+    repositoryName: string;
+    applied: boolean;
+    appliedDate?: Date;
+    appliedByUser?: string;
+}
+
+/**
+ * Interface for security namespace ACE (Access Control Entry)
+ */
+export interface SecurityACE {
+    descriptor: string;
+    allow: number;
+    deny: number;
+}
+
+/**
+ * Interface for security ACL (Access Control List)
+ */
+export interface SecurityACL {
+    inheritPermissions: boolean;
+    token: string;
+    acesDictionary: { [key: string]: SecurityACE };
+}
