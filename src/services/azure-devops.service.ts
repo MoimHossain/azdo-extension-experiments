@@ -328,6 +328,52 @@ export class AzureDevOpsService {
     }
 
     /**
+     * Check membership using direct REST API instead of Graph client
+     */
+    public static async checkUserMembershipAsync(userDescriptor: string, groupDescriptor: string): Promise<boolean> {
+        try {
+            console.log('checkUserMembershipAsync: Checking membership for user:', userDescriptor, 'in group:', groupDescriptor);
+            
+            const orgName = await this.getOrgNameAsync();
+            const accessToken = await this.getAccessTokenAsync();
+            
+            if (!orgName || !accessToken) {
+                console.error('checkUserMembershipAsync: Missing org name or access token');
+                return false;
+            }
+
+            // Use the Graph API membership check endpoint directly
+            const apiUrl = `https://vssps.dev.azure.com/${orgName}/_apis/graph/memberships/${userDescriptor}/${groupDescriptor}?api-version=7.1-preview.1`;
+            console.log('checkUserMembershipAsync: API URL:', apiUrl);
+
+            const response = await fetch(apiUrl, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    'Authorization': `Bearer ${accessToken}`
+                }
+            });
+
+            console.log('checkUserMembershipAsync: Response status:', response.status);
+            
+            // A 200 status means the membership exists, 404 means it doesn't
+            if (response.status === 200) {
+                console.log('checkUserMembershipAsync: Membership exists');
+                return true;
+            } else if (response.status === 404) {
+                console.log('checkUserMembershipAsync: Membership does not exist');
+                return false;
+            } else {
+                console.error('checkUserMembershipAsync: Unexpected response status:', response.status);
+                return false;
+            }
+        } catch (error) {
+            console.error('Error checking user membership:', error);
+            return false;
+        }
+    }
+
+    /**
      * Check if the current user is a Project Collection Administrator
      */
     public static async isCurrentUserProjectCollectionAdminAsync(): Promise<boolean> {
@@ -351,19 +397,16 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Check membership using the same pattern as your code with timeout
+            // Check membership using direct REST API with timeout
             console.log('Checking PCA membership:', userSubjectDescriptor, pcaGroupDescriptor);
             
-            const graphClient = getClient(GraphRestClient);
-            
-            // Add a timeout to prevent hanging
-            const membershipPromise = graphClient.checkMembershipExistence(userSubjectDescriptor, pcaGroupDescriptor);
+            const membershipPromise = this.checkUserMembershipAsync(userSubjectDescriptor, pcaGroupDescriptor);
             const timeoutPromise = new Promise<boolean>((_, reject) => 
-                setTimeout(() => reject(new Error('Membership check timeout')), 10000)
+                setTimeout(() => reject(new Error('Membership check timeout')), 8000)
             );
             
             const membership = await Promise.race([membershipPromise, timeoutPromise]);
-            console.log('isCurrentUserProjectCollectionAdminAsync: Membership result:', membership, userSubjectDescriptor, pcaGroupDescriptor);
+            console.log('isCurrentUserProjectCollectionAdminAsync: Membership result:', membership);
             return membership;
         } catch (error) {
             console.error('Error checking if user is Project Collection Admin:', error);
@@ -419,19 +462,16 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Check membership using the same pattern as your code with timeout
+            // Check membership using direct REST API with timeout
             console.log('Checking PA membership:', userSubjectDescriptor, projectAdminGroupDescriptor);
             
-            const graphClient = getClient(GraphRestClient);
-            
-            // Add a timeout to prevent hanging
-            const membershipPromise = graphClient.checkMembershipExistence(userSubjectDescriptor, projectAdminGroupDescriptor);
+            const membershipPromise = this.checkUserMembershipAsync(userSubjectDescriptor, projectAdminGroupDescriptor);
             const timeoutPromise = new Promise<boolean>((_, reject) => 
-                setTimeout(() => reject(new Error('Membership check timeout')), 10000)
+                setTimeout(() => reject(new Error('Membership check timeout')), 8000)
             );
             
             const membership = await Promise.race([membershipPromise, timeoutPromise]);
-            console.log('isCurrentUserProjectAdminAsync: Membership result:', membership, userSubjectDescriptor, projectAdminGroupDescriptor);
+            console.log('isCurrentUserProjectAdminAsync: Membership result:', membership);
             return membership;
         } catch (error) {
             console.error('Error checking if user is Project Admin:', error);
