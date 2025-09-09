@@ -45,3 +45,11 @@ export interface AzureDevOpsGroup {
     origin?: string;
     originId?: string;
 }
+
+/**
+ * Interface for organization context
+ */
+export interface IOrganizationContext {
+    extensionContext: any;
+    hostContext: any;
+}

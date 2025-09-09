@@ -1,13 +1,34 @@
 import * as SDK from 'azure-devops-extension-sdk';
 import { getClient } from 'azure-devops-extension-api';
 import { GraphRestClient } from 'azure-devops-extension-api/Graph';
-import { UserInfo, ProjectInfo, AdminPrivileges, AzureDevOpsGroup } from './types';
+import { UserInfo, ProjectInfo, AdminPrivileges, AzureDevOpsGroup, IOrganizationContext } from './types';
 
 /**
  * Azure DevOps service for handling organization, project, and user operations
  */
 export class AzureDevOpsService {
     
+    /**
+     * Get organization context using host and extension context
+     */
+    public static getOrganizationContext(): IOrganizationContext | null {
+        try {
+            const hostContext = SDK.getHost();
+            const extensionContext = SDK.getExtensionContext();
+            
+            console.log('getOrganizationContext: Host context:', hostContext);
+            console.log('getOrganizationContext: Extension context:', extensionContext);
+            
+            return {
+                extensionContext: extensionContext,
+                hostContext: hostContext
+            };
+        } catch (error) {
+            console.error('Error getting organization context:', error);
+            return null;
+        }
+    }
+
     /**
      * Get the current project information
      */
@@ -28,31 +49,20 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Get the organization name from the web context
+     * Get the organization name from the host context
      */
     public static async getOrgNameAsync(): Promise<string | null> {
         try {
-            const webContext = SDK.getWebContext();
-            // Try different ways to get the organization name
-            if ((webContext as any).collection?.name) {
-                return (webContext as any).collection.name;
+            const hostContext = SDK.getHost();
+            console.log('getOrgNameAsync: Host context:', hostContext);
+            
+            // Get organization name from host context
+            if (hostContext && hostContext.name) {
+                console.log('getOrgNameAsync: Using host name:', hostContext.name);
+                return hostContext.name;
             }
-            if ((webContext as any).account?.name) {
-                return (webContext as any).account.name;
-            }
-            // Fallback: extract from URL if available
-            if (typeof window !== 'undefined' && window.location) {
-                const hostname = window.location.hostname;
-                if (hostname.includes('dev.azure.com')) {
-                    const pathParts = window.location.pathname.split('/');
-                    if (pathParts.length > 1 && pathParts[1]) {
-                        return pathParts[1];
-                    }
-                }
-                if (hostname.includes('.visualstudio.com')) {
-                    return hostname.split('.')[0];
-                }
-            }
+            
+            console.error('getOrgNameAsync: Host context or name is null');
             return null;
         } catch (error) {
             console.error('Error getting organization name:', error);
@@ -78,14 +88,18 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Get the organization URL for API calls
+     * Get the organization URL for API calls using host context
      */
     public static async getOrganizationUrlAsync(): Promise<string | null> {
         try {
             const orgName = await this.getOrgNameAsync();
             if (orgName) {
-                return `https://dev.azure.com/${orgName}`;
+                const url = `https://dev.azure.com/${orgName}`;
+                console.log('getOrganizationUrlAsync: URL:', url);
+                return url;
             }
+            
+            console.error('getOrganizationUrlAsync: Could not get organization name');
             return null;
         } catch (error) {
             console.error('Error getting organization URL:', error);
@@ -94,11 +108,12 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Get access token for API calls
+     * Get access token for API calls using the SDK
      */
     public static async getAccessTokenAsync(): Promise<string | null> {
         try {
             const token = await SDK.getAccessToken();
+            console.log('getAccessTokenAsync: Token retrieved:', !!token);
             return token;
         } catch (error) {
             console.error('Error getting access token:', error);
@@ -107,57 +122,22 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Check if a user is a member of a specific group using Graph REST client
-     * @param userSubjectDescriptor - The subject descriptor of the user
-     * @param groupDescriptor - The descriptor of the group to check membership against
-     */
-    public static async checkUserMembershipAsync(
-        userSubjectDescriptor: string, 
-        groupDescriptor: string
-    ): Promise<boolean> {
-        try {
-            const graphClient = getClient(GraphRestClient);
-            const membership = await graphClient.checkMembershipExistence(userSubjectDescriptor, groupDescriptor);
-            console.log("AzureDevOpsService.checkUserMembershipAsync", membership, userSubjectDescriptor, groupDescriptor);
-            return membership;
-        } catch (error) {
-            console.error('Error checking user membership:', error);
-            return false;
-        }
-    }
-
-    /**
-     * Get the current user's subject descriptor from the web context
+     * Get the current user's subject descriptor using SDK user info directly
      */
     public static async getCurrentUserSubjectDescriptorAsync(): Promise<string | null> {
         try {
-            const organizationUrl = await this.getOrganizationUrlAsync();
-            const accessToken = await this.getAccessTokenAsync();
-
-            if (!organizationUrl || !accessToken) {
-                console.error('Failed to get organization URL or access token');
-                return null;
+            console.log('getCurrentUserSubjectDescriptorAsync: Starting');
+            
+            const user = SDK.getUser();
+            console.log('getCurrentUserSubjectDescriptorAsync: SDK user:', user);
+            
+            if (user && user.descriptor) {
+                console.log('getCurrentUserSubjectDescriptorAsync: Using user descriptor directly:', user.descriptor);
+                return user.descriptor;
             }
-
-            // Get the current user using Graph API
-            const userResponse = await fetch(
-                `${organizationUrl}/_apis/graph/me?api-version=7.1-preview.1`,
-                {
-                    headers: {
-                        'Authorization': `Bearer ${accessToken}`,
-                        'Content-Type': 'application/json'
-                    }
-                }
-            );
-
-            if (!userResponse.ok) {
-                console.error('Failed to fetch current user:', userResponse.status);
-                return null;
-            }
-
-            const userData = await userResponse.json();
-            console.log('Current user data:', userData);
-            return userData.descriptor || null;
+            
+            console.error('getCurrentUserSubjectDescriptorAsync: No user descriptor found');
+            return null;
         } catch (error) {
             console.error('Error getting current user subject descriptor:', error);
             return null;
@@ -165,36 +145,129 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Get group descriptor by display name using REST API
+     * Search for identities (groups) using Azure DevOps Graph API
+     */
+    public static async searchIdentities(filter: string): Promise<any[]> {
+        try {
+            console.log('searchIdentities: Searching for:', filter);
+            
+            const orgName = await this.getOrgNameAsync();
+            const accessToken = await this.getAccessTokenAsync();
+            
+            if (!orgName || !accessToken) {
+                console.error('searchIdentities: Missing org name or access token');
+                return [];
+            }
+
+            // Try using the Graph API groups endpoint
+            const apiUrl = `https://vssps.dev.azure.com/${orgName}/_apis/graph/groups?api-version=7.1-preview.1`;
+            console.log('searchIdentities: Graph API URL:', apiUrl);
+
+            const response = await fetch(apiUrl, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${accessToken}`
+                }
+            });
+
+            if (!response.ok) {
+                console.error('searchIdentities: Graph API response not ok:', response.status, response.statusText);
+                
+                // Let's also try the dev.azure.com endpoint instead of vssps
+                const altApiUrl = `https://dev.azure.com/${orgName}/_apis/graph/groups?api-version=7.1-preview.1`;
+                console.log('searchIdentities: Trying alternative URL:', altApiUrl);
+                
+                const altResponse = await fetch(altApiUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${accessToken}`
+                    }
+                });
+
+                if (!altResponse.ok) {
+                    console.error('searchIdentities: Alternative API also failed:', altResponse.status, altResponse.statusText);
+                    return [];
+                }
+
+                const altResult = await altResponse.json();
+                console.log('searchIdentities: Alternative API result:', altResult);
+                
+                const groups = altResult.value || [];
+                const filteredGroups = filter 
+                    ? groups.filter((group: any) => 
+                        group.displayName?.toLowerCase().includes(filter.toLowerCase()) ||
+                        group.principalName?.toLowerCase().includes(filter.toLowerCase())
+                      )
+                    : groups;
+
+                return filteredGroups;
+            }
+
+            const result = await response.json();
+            console.log('searchIdentities: Graph API result:', result);
+
+            // Filter groups by the search filter if provided
+            const groups = result.value || [];
+            const filteredGroups = filter 
+                ? groups.filter((group: any) => 
+                    group.displayName?.toLowerCase().includes(filter.toLowerCase()) ||
+                    group.principalName?.toLowerCase().includes(filter.toLowerCase())
+                  )
+                : groups;
+
+            console.log('searchIdentities: Found filtered groups:', filteredGroups);
+            return filteredGroups;
+        } catch (error) {
+            console.error('Error searching identities:', error);
+            return [];
+        }
+    }
+
+    /**
+     * Get group descriptor by display name using proper identity search
      */
     public static async getGroupDescriptorByNameAsync(displayName: string): Promise<string | null> {
         try {
-            const organizationUrl = await this.getOrganizationUrlAsync();
-            const accessToken = await this.getAccessTokenAsync();
-
-            if (!organizationUrl || !accessToken) {
-                console.error('Failed to get organization URL or access token');
+            console.log('getGroupDescriptorByNameAsync: Looking for group:', displayName);
+            
+            // Search for the group using the identity search API
+            const identities = await this.searchIdentities(displayName);
+            
+            if (!identities || identities.length === 0) {
+                console.log('getGroupDescriptorByNameAsync: No groups found for:', displayName);
                 return null;
             }
 
-            const groupsResponse = await fetch(
-                `${organizationUrl}/_apis/graph/groups?api-version=7.1-preview.1`,
-                {
-                    headers: {
-                        'Authorization': `Bearer ${accessToken}`,
-                        'Content-Type': 'application/json'
-                    }
-                }
+            // Find exact match by display name
+            const exactMatch = identities.find((identity: any) => 
+                identity.displayName === displayName ||
+                identity.providerDisplayName === displayName
             );
 
-            if (!groupsResponse.ok) {
-                console.error('Failed to fetch groups:', groupsResponse.status);
-                return null;
+            if (exactMatch) {
+                console.log('getGroupDescriptorByNameAsync: Found exact match:', exactMatch);
+                return exactMatch.descriptor || exactMatch.id;
             }
 
-            const groupsData = await groupsResponse.json();
-            const group = groupsData.value?.find((g: any) => g.displayName === displayName);
-            return group?.descriptor || null;
+            // If no exact match, try partial match for project administrators
+            if (displayName.includes('Project Administrators')) {
+                const projectAdminMatch = identities.find((identity: any) => 
+                    identity.displayName?.includes('Project Administrators') ||
+                    identity.providerDisplayName?.includes('Project Administrators')
+                );
+                
+                if (projectAdminMatch) {
+                    console.log('getGroupDescriptorByNameAsync: Found project admin match:', projectAdminMatch);
+                    return projectAdminMatch.descriptor || projectAdminMatch.id;
+                }
+            }
+
+            console.log('getGroupDescriptorByNameAsync: No matching group found for:', displayName);
+            return null;
         } catch (error) {
             console.error('Error getting group descriptor:', error);
             return null;
@@ -202,38 +275,35 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Get all groups in the organization using REST API
+     * Get all groups in the organization using Identity search API
      */
     public static async getGroupsAsync(): Promise<AzureDevOpsGroup[] | null> {
         try {
-            const organizationUrl = await this.getOrganizationUrlAsync();
-            const accessToken = await this.getAccessTokenAsync();
-
-            if (!organizationUrl || !accessToken) {
-                console.error('Failed to get organization URL or access token');
-                return null;
+            console.log('getGroupsAsync: Starting');
+            
+            // Search for all groups using a broad filter
+            const identities = await this.searchIdentities('');
+            
+            if (!identities) {
+                console.log('getGroupsAsync: No identities found');
+                return [];
             }
 
-            const groupsResponse = await fetch(
-                `${organizationUrl}/_apis/graph/groups?api-version=7.1-preview.1`,
-                {
-                    headers: {
-                        'Authorization': `Bearer ${accessToken}`,
-                        'Content-Type': 'application/json'
-                    }
-                }
-            );
+            // Convert to our group format
+            const groups: AzureDevOpsGroup[] = identities.map((identity: any) => ({
+                descriptor: identity.descriptor || identity.id,
+                displayName: identity.displayName || identity.providerDisplayName || 'Unknown Group',
+                principalName: identity.principalName,
+                mailAddress: identity.mailAddress,
+                origin: identity.origin,
+                originId: identity.originId
+            }));
 
-            if (!groupsResponse.ok) {
-                console.error('Failed to fetch groups:', groupsResponse.status);
-                return null;
-            }
-
-            const groupsData = await groupsResponse.json();
-            return groupsData.value || [];
+            console.log('getGroupsAsync: Found groups:', groups.length);
+            return groups;
         } catch (error) {
-            console.error('Error fetching groups:', error);
-            return null;
+            console.error('Error getting groups:', error);
+            return [];
         }
     }
 
@@ -262,20 +332,39 @@ export class AzureDevOpsService {
      */
     public static async isCurrentUserProjectCollectionAdminAsync(): Promise<boolean> {
         try {
+            console.log('isCurrentUserProjectCollectionAdminAsync: Starting PCA check');
+            
             const userSubjectDescriptor = await this.getCurrentUserSubjectDescriptorAsync();
+            console.log('isCurrentUserProjectCollectionAdminAsync: User descriptor:', userSubjectDescriptor);
+            
             if (!userSubjectDescriptor) {
                 console.error('Failed to get current user subject descriptor');
                 return false;
             }
 
+            // Find the Project Collection Administrators group
             const pcaGroupDescriptor = await this.getGroupDescriptorByNameAsync('Project Collection Administrators');
+            console.log('isCurrentUserProjectCollectionAdminAsync: PCA group descriptor:', pcaGroupDescriptor);
+            
             if (!pcaGroupDescriptor) {
                 console.error('Project Collection Administrators group not found');
                 return false;
             }
 
+            // Check membership using the same pattern as your code with timeout
             console.log('Checking PCA membership:', userSubjectDescriptor, pcaGroupDescriptor);
-            return await this.checkUserMembershipAsync(userSubjectDescriptor, pcaGroupDescriptor);
+            
+            const graphClient = getClient(GraphRestClient);
+            
+            // Add a timeout to prevent hanging
+            const membershipPromise = graphClient.checkMembershipExistence(userSubjectDescriptor, pcaGroupDescriptor);
+            const timeoutPromise = new Promise<boolean>((_, reject) => 
+                setTimeout(() => reject(new Error('Membership check timeout')), 10000)
+            );
+            
+            const membership = await Promise.race([membershipPromise, timeoutPromise]);
+            console.log('isCurrentUserProjectCollectionAdminAsync: Membership result:', membership, userSubjectDescriptor, pcaGroupDescriptor);
+            return membership;
         } catch (error) {
             console.error('Error checking if user is Project Collection Admin:', error);
             return false;
@@ -288,7 +377,11 @@ export class AzureDevOpsService {
      */
     public static async isCurrentUserProjectAdminAsync(projectId?: string): Promise<boolean> {
         try {
+            console.log('isCurrentUserProjectAdminAsync: Starting PA check');
+            
             const userSubjectDescriptor = await this.getCurrentUserSubjectDescriptorAsync();
+            console.log('isCurrentUserProjectAdminAsync: User descriptor:', userSubjectDescriptor);
+            
             if (!userSubjectDescriptor) {
                 console.error('Failed to get current user subject descriptor');
                 return false;
@@ -300,32 +393,86 @@ export class AzureDevOpsService {
                 targetProjectId = project?.id;
             }
 
+            console.log('isCurrentUserProjectAdminAsync: Target project ID:', targetProjectId);
+
             if (!targetProjectId) {
                 console.error('No project ID available');
                 return false;
             }
 
-            // Find the Project Administrators group for the specific project
-            const groups = await this.getGroupsAsync();
-            if (!groups) {
+            // Get the project name for the group name pattern
+            const project = await this.getProjectAsync();
+            if (!project) {
+                console.error('Could not get project information');
                 return false;
             }
 
-            const projectAdminGroup = groups.find((group: AzureDevOpsGroup) => 
-                group.displayName === 'Project Administrators' && 
-                group.principalName?.includes(targetProjectId)
+            // Find the Project Administrators group using the pattern [ProjectName]\Project Administrators
+            const projectAdminGroupName = `[${project.name}]\\Project Administrators`;
+            console.log('isCurrentUserProjectAdminAsync: Looking for group:', projectAdminGroupName);
+            
+            const projectAdminGroupDescriptor = await this.getGroupDescriptorByNameAsync(projectAdminGroupName);
+            console.log('isCurrentUserProjectAdminAsync: Project admin group descriptor:', projectAdminGroupDescriptor);
+
+            if (!projectAdminGroupDescriptor) {
+                console.error('Project Administrators group not found for project:', projectAdminGroupName);
+                return false;
+            }
+
+            // Check membership using the same pattern as your code with timeout
+            console.log('Checking PA membership:', userSubjectDescriptor, projectAdminGroupDescriptor);
+            
+            const graphClient = getClient(GraphRestClient);
+            
+            // Add a timeout to prevent hanging
+            const membershipPromise = graphClient.checkMembershipExistence(userSubjectDescriptor, projectAdminGroupDescriptor);
+            const timeoutPromise = new Promise<boolean>((_, reject) => 
+                setTimeout(() => reject(new Error('Membership check timeout')), 10000)
             );
-
-            if (!projectAdminGroup) {
-                console.error('Project Administrators group not found for project');
-                return false;
-            }
-
-            console.log('Checking PA membership:', userSubjectDescriptor, projectAdminGroup.descriptor);
-            return await this.checkUserMembershipAsync(userSubjectDescriptor, projectAdminGroup.descriptor);
+            
+            const membership = await Promise.race([membershipPromise, timeoutPromise]);
+            console.log('isCurrentUserProjectAdminAsync: Membership result:', membership, userSubjectDescriptor, projectAdminGroupDescriptor);
+            return membership;
         } catch (error) {
             console.error('Error checking if user is Project Admin:', error);
             return false;
+        }
+    }
+
+    /**
+     * Check admin privileges using the proper group membership checks
+     */
+    public static async hasAdminPrivilegesSimpleAsync(): Promise<AdminPrivileges> {
+        try {
+            console.log('hasAdminPrivilegesSimpleAsync: Starting admin privilege check');
+            
+            // Use the proper admin check methods we implemented with timeout for the overall operation
+            const adminCheckPromise = Promise.all([
+                this.isCurrentUserProjectCollectionAdminAsync(),
+                this.isCurrentUserProjectAdminAsync()
+            ]);
+            
+            const timeoutPromise = new Promise<[boolean, boolean]>((_, reject) => 
+                setTimeout(() => reject(new Error('Admin privilege check timeout')), 15000)
+            );
+            
+            const [isPCA, isPA] = await Promise.race([adminCheckPromise, timeoutPromise]);
+
+            console.log('hasAdminPrivilegesSimpleAsync: Results - isPCA:', isPCA, 'isPA:', isPA);
+
+            return {
+                isProjectCollectionAdmin: isPCA,
+                isProjectAdmin: isPA,
+                hasAnyAdminRights: isPCA || isPA
+            };
+        } catch (error) {
+            console.error('hasAdminPrivilegesSimpleAsync: Error:', error);
+            // Return false values on timeout or error
+            return {
+                isProjectCollectionAdmin: false,
+                isProjectAdmin: false,
+                hasAnyAdminRights: false
+            };
         }
     }
 
@@ -334,16 +481,10 @@ export class AzureDevOpsService {
      */
     public static async hasAdminPrivilegesAsync(): Promise<AdminPrivileges> {
         try {
-            const [isPCA, isPA] = await Promise.all([
-                this.isCurrentUserProjectCollectionAdminAsync(),
-                this.isCurrentUserProjectAdminAsync()
-            ]);
-
-            return {
-                isProjectCollectionAdmin: isPCA,
-                isProjectAdmin: isPA,
-                hasAnyAdminRights: isPCA || isPA
-            };
+            console.log('hasAdminPrivilegesAsync: Starting admin privilege check');
+            
+            // Use the simple method which now has proper implementation
+            return await this.hasAdminPrivilegesSimpleAsync();
         } catch (error) {
             console.error('Error checking admin privileges:', error);
             return {

@@ -20,14 +20,18 @@ const BranchCompliancySettings: React.FC = () => {
 
     const initializeComponent = async () => {
         try {
+            console.log('initializeComponent: Starting initialization');
             await SDK.init();
+            console.log('initializeComponent: SDK initialized');
             
             // Get project information
             const project = await AzureDevOpsService.getProjectAsync();
+            console.log('initializeComponent: Project info:', project);
             setProjectName(project?.name || 'Unknown Project');
 
             // Get current user
             const user = await AzureDevOpsService.getCurrentUserAsync();
+            console.log('initializeComponent: User info:', user);
             if (!user) {
                 setError('Failed to get user information');
                 setIsLoading(false);
@@ -36,6 +40,7 @@ const BranchCompliancySettings: React.FC = () => {
 
             // Check user permissions
             const permissions = await checkUserPermissions(user.displayName);
+            console.log('initializeComponent: Permissions:', permissions);
             setUserPermissions(permissions);
             
             setIsLoading(false);
@@ -48,11 +53,15 @@ const BranchCompliancySettings: React.FC = () => {
 
     const checkUserPermissions = async (userDisplayName: string): Promise<UserPermissions> => {
         try {
+            console.log('checkUserPermissions: Starting permission check for user:', userDisplayName);
+            
             // Check actual admin privileges
             const adminPrivileges = await AzureDevOpsService.hasAdminPrivilegesAsync();
+            console.log('checkUserPermissions: Admin privileges result:', adminPrivileges);
             
             // User has access if they are either Project Collection Admin or Project Admin
             const hasAccess = adminPrivileges.hasAnyAdminRights;
+            console.log('checkUserPermissions: Final access decision:', hasAccess);
             
             return {
                 isProjectCollectionAdmin: adminPrivileges.isProjectCollectionAdmin,
