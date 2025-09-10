@@ -871,7 +871,7 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Set permission for a specific branch and group (using Azure DevOps UI API pattern)
+     * Set permission for a specific branch and group (using AccessControlLists API)
      */
     private static async setBranchPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
         try {
@@ -884,31 +884,28 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Use the exact API pattern that Azure DevOps UI uses
-            // Based on the network trace, Azure DevOps UI sends string descriptors
-            const requestBody = {
+            // Use AccessControlLists API which works better with vssgp descriptors
+            const acl = {
+                inheritPermissions: true,
                 token: token,
-                merge: true,
-                accessControlEntries: [
-                    {
+                acesDictionary: {
+                    [groupDescriptor]: {
                         descriptor: groupDescriptor,
                         allow: allow ? permissionBit : 0,
-                        deny: allow ? 0 : permissionBit,
-                        extendedInfo: {
-                            effectiveAllow: allow ? permissionBit : 0,
-                            effectiveDeny: allow ? 0 : permissionBit,
-                            inheritedAllow: 0,
-                            inheritedDeny: allow ? 0 : permissionBit
-                        }
+                        deny: allow ? 0 : permissionBit
                     }
-                ]
+                }
+            };
+
+            const requestBody = {
+                value: [acl]
             };
 
             console.log('setBranchPermissionAsync: Request body:', JSON.stringify(requestBody, null, 2));
 
             const baseUrl = `https://dev.azure.com/${orgName}`;
-            // Use the same API endpoint as Azure DevOps UI
-            const apiUrl = `${baseUrl}/_apis/AccessControlEntries/${this.GIT_REPOSITORIES_NAMESPACE_ID}`;
+            // Use AccessControlLists API instead of AccessControlEntries
+            const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
             console.log('setBranchPermissionAsync: API URL:', apiUrl);
 
             const accessToken = await SDK.getAccessToken();
