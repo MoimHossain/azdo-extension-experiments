@@ -4,7 +4,8 @@ import * as SDK from 'azure-devops-extension-sdk';
 import { AzureDevOpsService, UserPermissions, RepositoryInfo, BranchPolicyConfig } from '../../services';
 
 const BranchCompliancySettings: React.FC = () => {
-    const [isLoading, setIsLoading] = React.useState(true);
+    const [isInitializing, setIsInitializing] = React.useState(true);
+    const [isLoadingRepositories, setIsLoadingRepositories] = React.useState(false);
     const [projectName, setProjectName] = React.useState<string>('');
     const [userPermissions, setUserPermissions] = React.useState<UserPermissions>({
         isProjectCollectionAdmin: false,
@@ -40,7 +41,7 @@ const BranchCompliancySettings: React.FC = () => {
             console.log('initializeComponent: User info:', user);
             if (!user) {
                 setError('Failed to get user information');
-                setIsLoading(false);
+                setIsInitializing(false);
                 return;
             }
 
@@ -49,16 +50,18 @@ const BranchCompliancySettings: React.FC = () => {
             console.log('initializeComponent: Permissions:', permissions);
             setUserPermissions(permissions);
             
-            // If user has permissions, load repositories and policy configs
+            // Show access status immediately
+            setIsInitializing(false);
+            
+            // If user has permissions, load repositories and configs in the background
             if (permissions.canManageSettings) {
+                setIsLoadingRepositories(true);
                 await loadRepositoriesAndConfigs();
             }
-            
-            setIsLoading(false);
         } catch (error) {
             console.error('Error initializing component:', error);
             setError('Failed to initialize. Please refresh the page and try again.');
-            setIsLoading(false);
+            setIsInitializing(false);
         }
     };
 
@@ -91,7 +94,7 @@ const BranchCompliancySettings: React.FC = () => {
             console.error('Error loading repositories and configs:', error);
             setError('Failed to load repositories. Please check your permissions and network connection.');
         } finally {
-            setIsLoading(false);
+            setIsLoadingRepositories(false);
         }
     };
 
@@ -144,6 +147,7 @@ const BranchCompliancySettings: React.FC = () => {
             
             if (success) {
                 setSuccessMessage('Branch folder policy applied successfully! Contributors can now only create branches under features/ and users/ folders. Administrators can create branches under releases/ folder and the main branch.');
+                setIsLoadingRepositories(true);
                 await loadRepositoriesAndConfigs(); // Refresh the configs
             } else {
                 setError('Failed to apply branch folder policy. Please check your permissions and try again.');
@@ -171,11 +175,10 @@ const BranchCompliancySettings: React.FC = () => {
             
             if (success) {
                 setSuccessMessage('Branch folder policy cleared successfully! All users now have default branch creation permissions.');
+                setIsLoadingRepositories(true);
                 await loadRepositoriesAndConfigs(); // Refresh the configs
             } else {
-            setError('Failed to load repositories. Please check your permissions and network connection.');
                 setError('Failed to clear branch folder policy. Please check your permissions and try again.');
-            setIsLoading(false);
             }
         } catch (error) {
             console.error('Error clearing policy:', error);
@@ -194,7 +197,7 @@ const BranchCompliancySettings: React.FC = () => {
         return selectedRepository ? policyConfigs[selectedRepository] || null : null;
     };
 
-    if (isLoading) {
+    if (isInitializing) {
         return (
             <div style={{ 
                 padding: '20px',
@@ -287,12 +290,21 @@ const BranchCompliancySettings: React.FC = () => {
     }
 
     return (
-        <div style={{ 
-            padding: '20px',
-            fontFamily: '"Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Helvetica, Ubuntu, Arial, sans-serif',
-            fontSize: '14px',
-            lineHeight: '20px'
-        }}>
+        <>
+            <style>
+                {`
+                    @keyframes spin {
+                        0% { transform: rotate(0deg); }
+                        100% { transform: rotate(360deg); }
+                    }
+                `}
+            </style>
+            <div style={{ 
+                padding: '20px',
+                fontFamily: '"Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Helvetica, Ubuntu, Arial, sans-serif',
+                fontSize: '14px',
+                lineHeight: '20px'
+            }}>
             <div style={{
                 marginBottom: '24px',
                 borderBottom: '1px solid #EDEBE9',
@@ -394,27 +406,50 @@ const BranchCompliancySettings: React.FC = () => {
                     }}>
                         Select Repository:
                     </label>
-                    <select
-                        value={selectedRepository}
-                        onChange={(e) => setSelectedRepository(e.target.value)}
-                        style={{
-                            width: '100%',
-                            maxWidth: '400px',
-                            padding: '8px 12px',
-                            border: '1px solid #C8C6C4',
-                            borderRadius: '4px',
-                            fontSize: '14px',
-                            backgroundColor: '#FFFFFF'
-                        }}
-                        disabled={isApplying || isClearing}
-                    >
-                        <option value="">-- Select a repository --</option>
-                        {repositories.map(repo => (
-                            <option key={repo.id} value={repo.id}>
-                                {repo.name}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                        <select
+                            value={selectedRepository}
+                            onChange={(e) => setSelectedRepository(e.target.value)}
+                            style={{
+                                width: '100%',
+                                maxWidth: '400px',
+                                padding: '8px 12px',
+                                border: '1px solid #C8C6C4',
+                                borderRadius: '4px',
+                                fontSize: '14px',
+                                backgroundColor: '#FFFFFF'
+                            }}
+                            disabled={isApplying || isClearing || isLoadingRepositories}
+                        >
+                            <option value="">
+                                {isLoadingRepositories ? "-- Loading repositories..." : "-- Select a repository --"}
                             </option>
-                        ))}
-                    </select>
+                            {repositories.map(repo => (
+                                <option key={repo.id} value={repo.id}>
+                                    {repo.name}
+                                </option>
+                            ))}
+                        </select>
+                        {isLoadingRepositories && (
+                            <div style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                color: '#605E5C',
+                                fontSize: '14px'
+                            }}>
+                                <div style={{
+                                    width: '16px',
+                                    height: '16px',
+                                    border: '2px solid #C8C6C4',
+                                    borderTop: '2px solid #0078D4',
+                                    borderRadius: '50%',
+                                    animation: 'spin 1s linear infinite'
+                                }}></div>
+                                <span>Loading repositories...</span>
+                            </div>
+                        )}
+                    </div>
                 </div>
 
                 {/* Current Policy Status */}
@@ -581,7 +616,8 @@ const BranchCompliancySettings: React.FC = () => {
                     </p>
                 </div>
             </div>
-        </div>
+            </div>
+        </>
     );
 };
 

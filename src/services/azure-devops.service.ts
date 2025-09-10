@@ -224,10 +224,18 @@ export class AzureDevOpsService {
                 return null;
             }
 
-            // Find exact match by display name
+            console.log('getGroupDescriptorByNameAsync: Found identities:', identities.map((id: any) => ({
+                displayName: id.displayName,
+                providerDisplayName: id.providerDisplayName,
+                principalName: id.principalName,
+                subjectKind: id.subjectKind
+            })));
+
+            // Find exact match by display name, provider display name, or principal name
             const exactMatch = identities.find((identity: any) => 
                 identity.displayName === displayName ||
-                identity.providerDisplayName === displayName
+                identity.providerDisplayName === displayName ||
+                identity.principalName === displayName
             );
 
             if (exactMatch) {
@@ -235,11 +243,26 @@ export class AzureDevOpsService {
                 return exactMatch.descriptor || exactMatch.id;
             }
 
-            // If no exact match, try partial match for project administrators
+            // Try partial matching for common group names
+            if (displayName.includes('Contributors')) {
+                const contributorsMatch = identities.find((identity: any) => 
+                    identity.displayName?.includes('Contributors') ||
+                    identity.providerDisplayName?.includes('Contributors') ||
+                    identity.principalName?.includes('Contributors')
+                );
+                
+                if (contributorsMatch) {
+                    console.log('getGroupDescriptorByNameAsync: Found contributors match:', contributorsMatch);
+                    return contributorsMatch.descriptor || contributorsMatch.id;
+                }
+            }
+
+            // Try partial matching for project administrators
             if (displayName.includes('Project Administrators')) {
                 const projectAdminMatch = identities.find((identity: any) => 
                     identity.displayName?.includes('Project Administrators') ||
-                    identity.providerDisplayName?.includes('Project Administrators')
+                    identity.providerDisplayName?.includes('Project Administrators') ||
+                    identity.principalName?.includes('Project Administrators')
                 );
                 
                 if (projectAdminMatch) {
@@ -543,15 +566,72 @@ export class AzureDevOpsService {
                 console.error('getRepositoriesAsync: No project found');
                 return [];
             }
+            console.log('getRepositoriesAsync: Project found:', project.id, project.name);
 
-            // Use the Git REST client from Azure DevOps Extension API
-            const gitClient = getClient(GitRestClient);
-            console.log('getRepositoriesAsync: Got Git client');
+            // Try using the Git REST client from Azure DevOps Extension API first
+            try {
+                const gitClient = getClient(GitRestClient);
+                console.log('getRepositoriesAsync: Got Git client');
 
-            const repositories = await gitClient.getRepositories(project.id);
-            console.log('getRepositoriesAsync: Raw repositories:', repositories);
+                // Add timeout to prevent hanging indefinitely
+                const timeoutPromise = new Promise<never>((_, reject) => {
+                    setTimeout(() => reject(new Error('Repository request timed out after 10 seconds')), 10000);
+                });
 
-            const repoInfos: RepositoryInfo[] = repositories.map(repo => ({
+                console.log('getRepositoriesAsync: About to call getRepositories with project ID:', project.id);
+                const repositories = await Promise.race([
+                    gitClient.getRepositories(project.id),
+                    timeoutPromise
+                ]);
+                console.log('getRepositoriesAsync: Raw repositories from SDK:', repositories);
+
+                if (repositories && repositories.length > 0) {
+                    const repoInfos: RepositoryInfo[] = repositories.map(repo => ({
+                        id: repo.id || '',
+                        name: repo.name || '',
+                        project: {
+                            id: repo.project?.id || project.id,
+                            name: repo.project?.name || project.name
+                        }
+                    }));
+
+                    console.log('getRepositoriesAsync: Found repositories via SDK:', repoInfos.length);
+                    return repoInfos;
+                }
+            } catch (sdkError) {
+                console.warn('getRepositoriesAsync: SDK client failed, trying direct API:', sdkError);
+            }
+
+            // Fallback to direct REST API call
+            console.log('getRepositoriesAsync: Falling back to direct REST API');
+            const orgName = await this.getOrgNameAsync();
+            if (!orgName) {
+                console.error('getRepositoriesAsync: No org name found for direct API call');
+                return [];
+            }
+
+            const accessToken = await SDK.getAccessToken();
+            const apiUrl = `https://dev.azure.com/${orgName}/${project.name}/_apis/git/repositories?api-version=7.1`;
+            console.log('getRepositoriesAsync: Direct API URL:', apiUrl);
+
+            const response = await fetch(apiUrl, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json',
+                    'Authorization': `Bearer ${accessToken}`
+                }
+            });
+
+            if (!response.ok) {
+                console.error('getRepositoriesAsync: Direct API failed:', response.status, response.statusText);
+                return [];
+            }
+
+            const result = await response.json();
+            console.log('getRepositoriesAsync: Direct API result:', result);
+
+            const repositories = result.value || [];
+            const repoInfos: RepositoryInfo[] = repositories.map((repo: any) => ({
                 id: repo.id || '',
                 name: repo.name || '',
                 project: {
@@ -560,7 +640,7 @@ export class AzureDevOpsService {
                 }
             }));
 
-            console.log('getRepositoriesAsync: Found repositories:', repoInfos.length);
+            console.log('getRepositoriesAsync: Found repositories via direct API:', repoInfos.length);
             return repoInfos;
         } catch (error) {
             console.error('Error getting repositories:', error);
@@ -581,10 +661,39 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Get group descriptors
-            const contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
-            const projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            console.log('applyBranchFolderPoliciesAsync: Project details:', {
+                id: project.id,
+                name: project.name
+            });
+
+            // Get group descriptors - try multiple variations
+            console.log('applyBranchFolderPoliciesAsync: Looking for Contributors group...');
+            let contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
+            if (!contributorsGroupDescriptor) {
+                // Try without brackets
+                contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Contributors`);
+            }
+            if (!contributorsGroupDescriptor) {
+                // Try just "Contributors"
+                contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Contributors');
+            }
+
+            console.log('applyBranchFolderPoliciesAsync: Looking for Project Administrators group...');
+            let projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            if (!projectAdminsGroupDescriptor) {
+                // Try without brackets
+                projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Project Administrators`);
+            }
+            if (!projectAdminsGroupDescriptor) {
+                // Try just "Project Administrators"
+                projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Project Administrators');
+            }
             
+            console.log('applyBranchFolderPoliciesAsync: Group descriptors found:', {
+                contributors: !!contributorsGroupDescriptor,
+                projectAdmins: !!projectAdminsGroupDescriptor
+            });
+
             if (!contributorsGroupDescriptor || !projectAdminsGroupDescriptor) {
                 console.error('applyBranchFolderPoliciesAsync: Could not find required groups');
                 return false;
@@ -662,10 +771,39 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Get group descriptors
-            const contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
-            const projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            console.log('clearBranchFolderPoliciesAsync: Project details:', {
+                id: project.id,
+                name: project.name
+            });
+
+            // Get group descriptors - try multiple variations
+            console.log('clearBranchFolderPoliciesAsync: Looking for Contributors group...');
+            let contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
+            if (!contributorsGroupDescriptor) {
+                // Try without brackets
+                contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Contributors`);
+            }
+            if (!contributorsGroupDescriptor) {
+                // Try just "Contributors"
+                contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Contributors');
+            }
+
+            console.log('clearBranchFolderPoliciesAsync: Looking for Project Administrators group...');
+            let projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
+            if (!projectAdminsGroupDescriptor) {
+                // Try without brackets
+                projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Project Administrators`);
+            }
+            if (!projectAdminsGroupDescriptor) {
+                // Try just "Project Administrators"
+                projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Project Administrators');
+            }
             
+            console.log('clearBranchFolderPoliciesAsync: Group descriptors found:', {
+                contributors: !!contributorsGroupDescriptor,
+                projectAdmins: !!projectAdminsGroupDescriptor
+            });
+
             if (!contributorsGroupDescriptor || !projectAdminsGroupDescriptor) {
                 console.error('clearBranchFolderPoliciesAsync: Could not find required groups');
                 return false;
