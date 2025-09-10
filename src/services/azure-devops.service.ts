@@ -550,7 +550,7 @@ export class AzureDevOpsService {
     private static readonly GIT_REPOSITORIES_NAMESPACE_ID = '2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87';
 
     /**
-     * CreateBranch permission bit value
+     * CreateBranch permission bit value (from Azure DevOps REST API documentation)
      */
     private static readonly CREATE_BRANCH_PERMISSION_BIT = 16; // 2^4
 
@@ -650,6 +650,7 @@ export class AzureDevOpsService {
 
     /**
      * Apply branch folder policies to a repository
+     * Following the approach from: https://learn.microsoft.com/en-us/azure/devops/repos/git/require-branch-folders
      */
     public static async applyBranchFolderPoliciesAsync(repositoryId: string): Promise<boolean> {
         try {
@@ -670,22 +671,18 @@ export class AzureDevOpsService {
             console.log('applyBranchFolderPoliciesAsync: Looking for Contributors group...');
             let contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
             if (!contributorsGroupDescriptor) {
-                // Try without brackets
                 contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Contributors`);
             }
             if (!contributorsGroupDescriptor) {
-                // Try just "Contributors"
                 contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Contributors');
             }
 
             console.log('applyBranchFolderPoliciesAsync: Looking for Project Administrators group...');
             let projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
             if (!projectAdminsGroupDescriptor) {
-                // Try without brackets
                 projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Project Administrators`);
             }
             if (!projectAdminsGroupDescriptor) {
-                // Try just "Project Administrators"
                 projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Project Administrators');
             }
             
@@ -700,8 +697,9 @@ export class AzureDevOpsService {
             }
 
             // Step 1: Deny CreateBranch at repository root for Contributors
+            // This follows the tf git permission /deny:CreateBranch pattern
             const rootToken = `repoV2/${project.id}/${repositoryId}`;
-            const rootDenyResult = await this.setPermissionAsync(
+            const rootDenyResult = await this.setBranchPermissionAsync(
                 rootToken,
                 contributorsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
@@ -714,14 +712,15 @@ export class AzureDevOpsService {
             }
 
             // Step 2: Allow Contributors to create branches under features/, users/
-            const featureAllowResult = await this.setPermissionAsync(
+            // This follows the tf git permission /allow:CreateBranch /branch:features pattern
+            const featureAllowResult = await this.setBranchPermissionAsync(
                 `${rootToken}/refs/heads/features`,
                 contributorsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
                 true // allow
             );
 
-            const userAllowResult = await this.setPermissionAsync(
+            const userAllowResult = await this.setBranchPermissionAsync(
                 `${rootToken}/refs/heads/users`,
                 contributorsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
@@ -729,7 +728,7 @@ export class AzureDevOpsService {
             );
 
             // Step 3: Allow Project Administrators to create branches under releases/
-            const releaseAllowResult = await this.setPermissionAsync(
+            const releaseAllowResult = await this.setBranchPermissionAsync(
                 `${rootToken}/refs/heads/releases`,
                 projectAdminsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
@@ -737,7 +736,7 @@ export class AzureDevOpsService {
             );
 
             // Step 4: Allow Project Administrators to create main branch
-            const mainAllowResult = await this.setPermissionAsync(
+            const mainAllowResult = await this.setBranchPermissionAsync(
                 `${rootToken}/refs/heads/main`,
                 projectAdminsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
@@ -780,22 +779,18 @@ export class AzureDevOpsService {
             console.log('clearBranchFolderPoliciesAsync: Looking for Contributors group...');
             let contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Contributors`);
             if (!contributorsGroupDescriptor) {
-                // Try without brackets
                 contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Contributors`);
             }
             if (!contributorsGroupDescriptor) {
-                // Try just "Contributors"
                 contributorsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Contributors');
             }
 
             console.log('clearBranchFolderPoliciesAsync: Looking for Project Administrators group...');
             let projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`[${project.name}]\\Project Administrators`);
             if (!projectAdminsGroupDescriptor) {
-                // Try without brackets
                 projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync(`${project.name}\\Project Administrators`);
             }
             if (!projectAdminsGroupDescriptor) {
-                // Try just "Project Administrators"
                 projectAdminsGroupDescriptor = await this.getGroupDescriptorByNameAsync('Project Administrators');
             }
             
@@ -811,13 +806,13 @@ export class AzureDevOpsService {
 
             const rootToken = `repoV2/${project.id}/${repositoryId}`;
 
-            // Clear all permissions by removing ACEs
+            // Clear all branch permissions by removing ACEs
             const clearResults = await Promise.all([
-                this.removePermissionAsync(rootToken, contributorsGroupDescriptor),
-                this.removePermissionAsync(`${rootToken}/refs/heads/features`, contributorsGroupDescriptor),
-                this.removePermissionAsync(`${rootToken}/refs/heads/users`, contributorsGroupDescriptor),
-                this.removePermissionAsync(`${rootToken}/refs/heads/releases`, projectAdminsGroupDescriptor),
-                this.removePermissionAsync(`${rootToken}/refs/heads/main`, projectAdminsGroupDescriptor)
+                this.removeBranchPermissionAsync(rootToken, contributorsGroupDescriptor),
+                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/features`, contributorsGroupDescriptor),
+                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/users`, contributorsGroupDescriptor),
+                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/releases`, projectAdminsGroupDescriptor),
+                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/main`, projectAdminsGroupDescriptor)
             ]);
 
             const success = clearResults.every(result => result);
@@ -835,21 +830,23 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Set permission for a specific token and group
+     * Set permission for a specific branch and group (improved version following Azure DevOps patterns)
      */
-    private static async setPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
+    private static async setBranchPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
         try {
-            console.log('setPermissionAsync: Setting permission', { token, groupDescriptor, permissionBit, allow });
+            console.log('setBranchPermissionAsync: Setting branch permission', { token, groupDescriptor, permissionBit, allow });
             
             const orgName = await this.getOrgNameAsync();
             
             if (!orgName) {
-                console.error('setPermissionAsync: Missing org name');
+                console.error('setBranchPermissionAsync: Missing org name');
                 return false;
             }
 
+            // Create ACL that only affects the CreateBranch permission
+            // This follows the exact pattern used by tf git permission command
             const acl: SecurityACL = {
-                inheritPermissions: false,
+                inheritPermissions: true, // Keep inheritance for other permissions
                 token: token,
                 acesDictionary: {
                     [groupDescriptor]: {
@@ -864,13 +861,10 @@ export class AzureDevOpsService {
                 value: [acl]
             };
 
-            // Use the SDK context to make authenticated requests
-            const hostContext = SDK.getHost();
             const baseUrl = `https://dev.azure.com/${orgName}`;
             const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
-            console.log('setPermissionAsync: API URL:', apiUrl);
+            console.log('setBranchPermissionAsync: API URL:', apiUrl);
 
-            // Get the access token from the SDK
             const accessToken = await SDK.getAccessToken();
             
             const response = await fetch(apiUrl, {
@@ -884,81 +878,76 @@ export class AzureDevOpsService {
             });
 
             const success = response.ok;
-            console.log('setPermissionAsync: Result:', success, response.status);
+            console.log('setBranchPermissionAsync: Result:', success, response.status);
             
             if (!success) {
                 const errorText = await response.text();
-                console.error('setPermissionAsync: Error response:', errorText);
+                console.error('setBranchPermissionAsync: Error response:', errorText);
             }
             
             return success;
         } catch (error) {
-            console.error('Error setting permission:', error);
+            console.error('Error setting branch permission:', error);
             return false;
         }
     }
 
     /**
-     * Remove permission for a specific token and group
+     * Remove permission for a specific branch and group
      */
-    private static async removePermissionAsync(token: string, groupDescriptor: string): Promise<boolean> {
+    private static async removeBranchPermissionAsync(token: string, groupDescriptor: string): Promise<boolean> {
         try {
-            console.log('removePermissionAsync: Removing permission', { token, groupDescriptor });
+            console.log('removeBranchPermissionAsync: Removing branch permission', { token, groupDescriptor });
             
             const orgName = await this.getOrgNameAsync();
             
             if (!orgName) {
-                console.error('removePermissionAsync: Missing org name');
+                console.error('removeBranchPermissionAsync: Missing org name');
                 return false;
             }
 
-            // Remove by setting both allow and deny to 0
-            const acl: SecurityACL = {
-                inheritPermissions: true, // Restore inheritance
-                token: token,
-                acesDictionary: {
-                    [groupDescriptor]: {
-                        descriptor: groupDescriptor,
-                        allow: 0,
-                        deny: 0
-                    }
-                }
-            };
-
-            const requestBody = {
-                value: [acl]
-            };
-
+            // Remove by deleting the specific ACE (Access Control Entry)
             const baseUrl = `https://dev.azure.com/${orgName}`;
-            const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
-            console.log('removePermissionAsync: API URL:', apiUrl);
+            const apiUrl = `${baseUrl}/_apis/accesscontrolentries/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1&token=${encodeURIComponent(token)}&descriptors=${encodeURIComponent(groupDescriptor)}`;
+            console.log('removeBranchPermissionAsync: API URL:', apiUrl);
 
-            // Get the access token from the SDK
             const accessToken = await SDK.getAccessToken();
 
             const response = await fetch(apiUrl, {
-                method: 'POST',
+                method: 'DELETE',
                 headers: {
                     'Accept': 'application/json',
-                    'Content-Type': 'application/json',
                     'Authorization': `Bearer ${accessToken}`
-                },
-                body: JSON.stringify(requestBody)
+                }
             });
 
             const success = response.ok;
-            console.log('removePermissionAsync: Result:', success, response.status);
+            console.log('removeBranchPermissionAsync: Result:', success, response.status);
             
             if (!success) {
                 const errorText = await response.text();
-                console.error('removePermissionAsync: Error response:', errorText);
+                console.error('removeBranchPermissionAsync: Error response:', errorText);
             }
             
             return success;
         } catch (error) {
-            console.error('Error removing permission:', error);
+            console.error('Error removing branch permission:', error);
             return false;
         }
+    }
+
+    /**
+     * Set permission for a specific token and group (legacy method, kept for compatibility)
+     */
+    private static async setPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
+        return this.setBranchPermissionAsync(token, groupDescriptor, permissionBit, allow);
+    }
+
+    /**
+     * Remove permission for a specific token and group (legacy method, kept for compatibility)
+     */
+    private static async removePermissionAsync(token: string, groupDescriptor: string): Promise<boolean> {
+        return this.removeBranchPermissionAsync(token, groupDescriptor);
     }
 
     /**
