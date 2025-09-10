@@ -212,6 +212,21 @@ export class AzureDevOpsService {
     /**
      * Get group descriptor by display name using proper identity search
      */
+    /**
+     * Convert descriptor to the format used by Azure DevOps UI API calls
+     * Azure DevOps UI uses: Microsoft.TeamFoundation.Identity;{SID}
+     * Our API returns: vssgp.{encoded} or other formats
+     */
+    private static convertToTfsIdentityDescriptor(descriptor: string, sid?: string): string {
+        // If we have an SID, use the Microsoft.TeamFoundation.Identity format
+        if (sid) {
+            return `Microsoft.TeamFoundation.Identity;${sid}`;
+        }
+        
+        // Otherwise, return the descriptor as-is (it might already be in the correct format)
+        return descriptor;
+    }
+
     public static async getGroupDescriptorByNameAsync(displayName: string): Promise<string | null> {
         try {
             console.log('getGroupDescriptorByNameAsync: Looking for group:', displayName);
@@ -240,7 +255,10 @@ export class AzureDevOpsService {
 
             if (exactMatch) {
                 console.log('getGroupDescriptorByNameAsync: Found exact match:', exactMatch);
-                return exactMatch.descriptor || exactMatch.id;
+                // Use the original descriptor format from the API
+                const descriptor = exactMatch.descriptor || exactMatch.id;
+                console.log('getGroupDescriptorByNameAsync: Using descriptor:', descriptor);
+                return descriptor;
             }
 
             // Try partial matching for common group names
@@ -253,7 +271,9 @@ export class AzureDevOpsService {
                 
                 if (contributorsMatch) {
                     console.log('getGroupDescriptorByNameAsync: Found contributors match:', contributorsMatch);
-                    return contributorsMatch.descriptor || contributorsMatch.id;
+                    const descriptor = contributorsMatch.descriptor || contributorsMatch.id;
+                    console.log('getGroupDescriptorByNameAsync: Using contributors descriptor:', descriptor);
+                    return descriptor;
                 }
             }
 
@@ -267,7 +287,9 @@ export class AzureDevOpsService {
                 
                 if (projectAdminMatch) {
                     console.log('getGroupDescriptorByNameAsync: Found project admin match:', projectAdminMatch);
-                    return projectAdminMatch.descriptor || projectAdminMatch.id;
+                    const descriptor = projectAdminMatch.descriptor || projectAdminMatch.id;
+                    console.log('getGroupDescriptorByNameAsync: Using project admin descriptor:', descriptor);
+                    return descriptor;
                 }
             }
 
@@ -696,61 +718,76 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Step 1: Deny CreateBranch at repository root for Contributors
-            // This follows the tf git permission /deny:CreateBranch pattern
-            const rootToken = `repoV2/${project.id}/${repositoryId}`;
-            const rootDenyResult = await this.setBranchPermissionAsync(
-                rootToken,
+            // EXACT APPROACH: Use the same token format and API calls as Azure DevOps UI
+            // Token format: repoV2/{projectId}/{repositoryId}/refs/heads/
+            // API: POST /_apis/AccessControlEntries/{namespaceId} with merge:true
+            
+            const baseToken = `repoV2/${project.id}/${repositoryId}`;
+            const refsHeadsToken = `${baseToken}/refs/heads/`;
+            
+            console.log('applyBranchFolderPoliciesAsync: Applying permissions using Azure DevOps UI pattern...');
+            console.log('applyBranchFolderPoliciesAsync: Token:', refsHeadsToken);
+
+            // Step 1: DENY CreateBranch at refs/heads/ level for Contributors
+            const contributorDenyResult = await this.setBranchPermissionAsync(
+                refsHeadsToken,
                 contributorsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
                 false // deny
             );
 
-            if (!rootDenyResult) {
-                console.error('applyBranchFolderPoliciesAsync: Failed to deny root branch creation');
+            if (!contributorDenyResult) {
+                console.error('applyBranchFolderPoliciesAsync: Failed to deny CreateBranch for Contributors');
                 return false;
             }
 
-            // Step 2: Allow Contributors to create branches under features/, users/
-            // This follows the tf git permission /allow:CreateBranch /branch:features pattern
-            const featureAllowResult = await this.setBranchPermissionAsync(
-                `${rootToken}/refs/heads/features`,
-                contributorsGroupDescriptor,
-                this.CREATE_BRANCH_PERMISSION_BIT,
-                true // allow
-            );
-
-            const userAllowResult = await this.setBranchPermissionAsync(
-                `${rootToken}/refs/heads/users`,
-                contributorsGroupDescriptor,
-                this.CREATE_BRANCH_PERMISSION_BIT,
-                true // allow
-            );
-
-            // Step 3: Allow Project Administrators to create branches under releases/
-            const releaseAllowResult = await this.setBranchPermissionAsync(
-                `${rootToken}/refs/heads/releases`,
+            // Step 2: ALLOW CreateBranch at refs/heads/ level for Project Administrators
+            const adminAllowResult = await this.setBranchPermissionAsync(
+                refsHeadsToken,
                 projectAdminsGroupDescriptor,
                 this.CREATE_BRANCH_PERMISSION_BIT,
                 true // allow
             );
 
-            // Step 4: Allow Project Administrators to create main branch
-            const mainAllowResult = await this.setBranchPermissionAsync(
-                `${rootToken}/refs/heads/main`,
-                projectAdminsGroupDescriptor,
-                this.CREATE_BRANCH_PERMISSION_BIT,
-                true // allow
-            );
+            if (!adminAllowResult) {
+                console.error('applyBranchFolderPoliciesAsync: Failed to allow CreateBranch for Project Administrators');
+                return false;
+            }
 
-            const success = rootDenyResult && featureAllowResult && userAllowResult && releaseAllowResult && mainAllowResult;
+            // Step 3: Optionally allow Contributors to create branches under specific folders
+            // (This step can be skipped if you want to deny ALL branch creation for Contributors)
+            console.log('applyBranchFolderPoliciesAsync: Allowing Contributors to create branches in specific folders...');
             
+            const featureAllowResult = await this.setBranchPermissionAsync(
+                `${baseToken}/refs/heads/feature`,
+                contributorsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            const usersAllowResult = await this.setBranchPermissionAsync(
+                `${baseToken}/refs/heads/users`,
+                contributorsGroupDescriptor,
+                this.CREATE_BRANCH_PERMISSION_BIT,
+                true // allow
+            );
+
+            const allResults = [contributorDenyResult, adminAllowResult, featureAllowResult, usersAllowResult];
+            const success = allResults.every(result => result);
+
             if (success) {
                 console.log('applyBranchFolderPoliciesAsync: Successfully applied all policies');
                 await this.saveBranchPolicyConfigAsync(repositoryId, true);
+                return true;
+            } else {
+                console.error('applyBranchFolderPoliciesAsync: Some policies failed to apply:', {
+                    contributorDeny: contributorDenyResult,
+                    adminAllow: adminAllowResult,
+                    featureAllow: featureAllowResult,
+                    usersAllow: usersAllowResult
+                });
+                return false;
             }
-            
-            return success;
         } catch (error) {
             console.error('Error applying branch folder policies:', error);
             return false;
@@ -804,15 +841,19 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            const rootToken = `repoV2/${project.id}/${repositoryId}`;
+            const baseToken = `repoV2/${project.id}/${repositoryId}`;
+            const refsHeadsToken = `${baseToken}/refs/heads/`;
 
-            // Clear all branch permissions by removing ACEs
+            // Clear all branch permissions by removing the exact ACEs we set
+            console.log('clearBranchFolderPoliciesAsync: Removing branch restrictions...');
+            
             const clearResults = await Promise.all([
-                this.removeBranchPermissionAsync(rootToken, contributorsGroupDescriptor),
-                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/features`, contributorsGroupDescriptor),
-                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/users`, contributorsGroupDescriptor),
-                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/releases`, projectAdminsGroupDescriptor),
-                this.removeBranchPermissionAsync(`${rootToken}/refs/heads/main`, projectAdminsGroupDescriptor)
+                // Remove the refs/heads/ level permissions
+                this.removeBranchPermissionAsync(refsHeadsToken, contributorsGroupDescriptor),
+                this.removeBranchPermissionAsync(refsHeadsToken, projectAdminsGroupDescriptor),
+                // Remove the folder allow permissions for Contributors
+                this.removeBranchPermissionAsync(`${baseToken}/refs/heads/feature`, contributorsGroupDescriptor),
+                this.removeBranchPermissionAsync(`${baseToken}/refs/heads/users`, contributorsGroupDescriptor)
             ]);
 
             const success = clearResults.every(result => result);
@@ -830,7 +871,7 @@ export class AzureDevOpsService {
     }
 
     /**
-     * Set permission for a specific branch and group (improved version following Azure DevOps patterns)
+     * Set permission for a specific branch and group (using Azure DevOps UI API pattern)
      */
     private static async setBranchPermissionAsync(token: string, groupDescriptor: string, permissionBit: number, allow: boolean): Promise<boolean> {
         try {
@@ -843,26 +884,31 @@ export class AzureDevOpsService {
                 return false;
             }
 
-            // Create ACL that only affects the CreateBranch permission
-            // This follows the exact pattern used by tf git permission command
-            const acl: SecurityACL = {
-                inheritPermissions: true, // Keep inheritance for other permissions
+            // Use the exact API pattern that Azure DevOps UI uses
+            // Based on the network trace, Azure DevOps UI sends string descriptors
+            const requestBody = {
                 token: token,
-                acesDictionary: {
-                    [groupDescriptor]: {
+                merge: true,
+                accessControlEntries: [
+                    {
                         descriptor: groupDescriptor,
                         allow: allow ? permissionBit : 0,
-                        deny: allow ? 0 : permissionBit
+                        deny: allow ? 0 : permissionBit,
+                        extendedInfo: {
+                            effectiveAllow: allow ? permissionBit : 0,
+                            effectiveDeny: allow ? 0 : permissionBit,
+                            inheritedAllow: 0,
+                            inheritedDeny: allow ? 0 : permissionBit
+                        }
                     }
-                }
+                ]
             };
 
-            const requestBody = {
-                value: [acl]
-            };
+            console.log('setBranchPermissionAsync: Request body:', JSON.stringify(requestBody, null, 2));
 
             const baseUrl = `https://dev.azure.com/${orgName}`;
-            const apiUrl = `${baseUrl}/_apis/accesscontrollists/${this.GIT_REPOSITORIES_NAMESPACE_ID}?api-version=7.1`;
+            // Use the same API endpoint as Azure DevOps UI
+            const apiUrl = `${baseUrl}/_apis/AccessControlEntries/${this.GIT_REPOSITORIES_NAMESPACE_ID}`;
             console.log('setBranchPermissionAsync: API URL:', apiUrl);
 
             const accessToken = await SDK.getAccessToken();
