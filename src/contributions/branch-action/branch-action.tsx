@@ -9,7 +9,64 @@ interface BranchCreationData {
     userAlias: string;
     projectId: string;
     repositoryName: string;
+    repositoryId: string;
+    sourceBranchName: string;
+    sourceBranchRef: string;
 }
+
+interface BranchPanelContext {
+    branchName?: string;
+    branchRef?: string;
+    repositoryId?: string;
+    repositoryName?: string;
+    projectId?: string;
+    projectName?: string;
+}
+
+const stripRefPrefix = (value?: string | null): string => {
+    if (!value) {
+        return '';
+    }
+
+    return value.startsWith('refs/heads/') ? value.substring('refs/heads/'.length) : value;
+};
+
+const toBranchRef = (branchName?: string): string => {
+    if (!branchName) {
+        return '';
+    }
+
+    return branchName.startsWith('refs/') ? branchName : `refs/heads/${branchName}`;
+};
+
+const deriveBranchFromPageContext = (): { name: string; ref: string } => {
+    try {
+        const pageContext: any = SDK.getPageContext?.();
+        const navigation = pageContext?.navigation;
+        const versionParam: string | undefined = navigation?.routeValues?.version || navigation?.parameters?.version;
+        if (versionParam) {
+            const decoded = decodeURIComponent(versionParam);
+            const clean = stripRefPrefix(decoded.startsWith('GB') ? decoded.substring(2) : decoded);
+            return { name: clean, ref: toBranchRef(clean) };
+        }
+
+        const currentRefName: string | undefined = pageContext?.git?.repositoryContext?.currentRef?.name;
+        if (currentRefName) {
+            const clean = stripRefPrefix(currentRefName);
+            return { name: clean, ref: toBranchRef(clean) };
+        }
+
+        const defaultBranch: string | undefined = pageContext?.git?.repository?.defaultBranch;
+        if (defaultBranch) {
+            const clean = stripRefPrefix(defaultBranch);
+            return { name: clean, ref: toBranchRef(clean) };
+        }
+    } catch (error) {
+        console.warn('Could not derive branch from page context', error);
+    }
+
+    return { name: '', ref: '' };
+};
 
 const Container = () => {
     const [branchType, setBranchType] = useState<'release' | 'feature' | 'developer'>('release');
@@ -17,6 +74,9 @@ const Container = () => {
     const [userAlias, setUserAlias] = useState<string>('');
     const [projectId, setProjectId] = useState<string>('');
     const [repositoryName, setRepositoryName] = useState<string>('');
+    const [repositoryId, setRepositoryId] = useState<string>('');
+    const [sourceBranchName, setSourceBranchName] = useState<string>('');
+    const [sourceBranchRef, setSourceBranchRef] = useState<string>('');
     const [isOkEnabled, setIsOkEnabled] = useState<boolean>(false);
 
     useEffect(() => {
@@ -25,9 +85,24 @@ const Container = () => {
             try {
                 // Get context information
                 const webContext = SDK.getWebContext();
-                
-                setProjectId(webContext.project?.id || '');
-                setRepositoryName(webContext.project?.name || 'repository');
+                const configuration = SDK.getConfiguration?.() || {};
+                const panelContext: BranchPanelContext | undefined = configuration?.branchPanelContext;
+
+                const initialBranchName = stripRefPrefix(panelContext?.branchName || panelContext?.branchRef);
+                const initialBranchRef = toBranchRef(panelContext?.branchRef || panelContext?.branchName);
+                const repositoryDisplayName = panelContext?.repositoryName || configuration?.repositoryName;
+                const repositoryIdentifier = panelContext?.repositoryId || configuration?.repositoryId;
+                const projectIdentifier = panelContext?.projectId || webContext.project?.id;
+
+                const branchFallback = !initialBranchName ? deriveBranchFromPageContext() : undefined;
+                const effectiveBranchName = initialBranchName || branchFallback?.name || '';
+                const effectiveBranchRef = initialBranchRef || branchFallback?.ref || toBranchRef(effectiveBranchName);
+
+                setProjectId(projectIdentifier || '');
+                setRepositoryName(repositoryDisplayName || webContext.project?.name || 'repository');
+                setRepositoryId(repositoryIdentifier || '');
+                setSourceBranchName(effectiveBranchName);
+                setSourceBranchRef(effectiveBranchRef);
                 
                 // Get user information using SDK.getUser()
                 try {
@@ -85,7 +160,10 @@ const Container = () => {
             fullBranchName: getFullBranchName(),
             userAlias,
             projectId,
-            repositoryName
+            repositoryName,
+            repositoryId,
+            sourceBranchName: sourceBranchName || 'main',
+            sourceBranchRef: sourceBranchRef || toBranchRef(sourceBranchName || 'main')
         };
 
         console.log('Branch Creation Data:', JSON.stringify(data, null, 2));
@@ -94,6 +172,7 @@ const Container = () => {
         const message = `Branch creation data:\n\n` +
             `Repository: ${data.repositoryName}\n` +
             `Project ID: ${data.projectId}\n` +
+            `Source Branch: ${data.sourceBranchRef}\n` +
             `Branch Type: ${data.branchType}\n` +
             `Full Branch Name: ${data.fullBranchName}\n` +
             `User Alias: ${data.userAlias}\n\n` +
@@ -326,6 +405,36 @@ const Container = () => {
                         lineHeight: '20px'
                     }}>
                         {getFullBranchName() || 'Enter branch details above to see preview'}
+                    </div>
+                </div>
+
+                <div style={{
+                    marginBottom: '16px',
+                    padding: '12px',
+                    backgroundColor: '#F8F8F8',
+                    borderRadius: '2px',
+                    border: '1px solid #EDEBE9'
+                }}>
+                    <label style={{
+                        display: 'block',
+                        marginBottom: '8px',
+                        fontWeight: '600',
+                        color: '#323130'
+                    }}>
+                        Source Branch:
+                    </label>
+                    <div style={{
+                        fontFamily: '"SF Mono", Monaco, Inconsolata, "Roboto Mono", "Segoe UI Mono", "Courier New", monospace',
+                        fontSize: '13px',
+                        color: sourceBranchName ? '#323130' : '#A19F9D',
+                        padding: '4px 8px',
+                        backgroundColor: '#FFFFFF',
+                        border: '1px solid #EDEBE9',
+                        borderRadius: '2px',
+                        minHeight: '20px',
+                        lineHeight: '20px'
+                    }}>
+                        {sourceBranchName ? `${sourceBranchRef}` : 'Source branch information was not provided by the host page.'}
                     </div>
                 </div>
             </div>
